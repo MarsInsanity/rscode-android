@@ -1,0 +1,14 @@
+diff --git a/native/crates/app/src/main.rs b/native/crates/app/src/main.rs
+index b3b6632..b788350 100644
+--- a/native/crates/app/src/main.rs
++++ b/native/crates/app/src/main.rs
+@@ -945,6 +945,9 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
+     let lists = ["builtInExtensions", "portBuiltInExtensions"].map(|key| product::get(key).as_array().into_iter().flatten());
+     let names = lists.into_iter().flatten().filter_map(|extension| extension["name"].as_str());
+     extensions.extend(exthost::scan::scan_dev_system_extensions(app_root, names)?);
++    // The checkout-only port extensions are baked into the APK's app-root;
++    // their build-machine path does not exist on Android.
++    #[cfg(not(target_os = "android"))]
+     if !product::is_bundled(app_root) {
+         extensions.extend(scan_builtin_extensions(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions")))?);
+     }

@@ -1,0 +1,196 @@
+diff --git a/native/crates/android_shell/Cargo.toml b/native/crates/android_shell/Cargo.toml
+new file mode 100644
+index 0000000..3910729
+--- /dev/null
++++ b/native/crates/android_shell/Cargo.toml
+@@ -0,0 +1,26 @@
++[package]
++name = "android_shell"
++version = "0.1.0"
++edition.workspace = true
++license.workspace = true
++publish = false
++
++# Android cdylib shell: cargo-ndk turns this lib target into
++# librscode_android.so, which the APK loads for its `android_main` entry
++# point (android-activity/NativeActivity). The workspace picks this crate
++# up via members = ["crates/*"]; on non-Android targets src/lib.rs is
++# cfg'd out and this crate builds an empty cdylib.
++[lib]
++name = "rscode_android"
++crate-type = ["cdylib"]
++
++[lints]
++workspace = true
++
++[dependencies]
++app = { path = "../app" }
++
++[target.'cfg(target_os = "android")'.dependencies]
++# Copied into native/vendor/ by the build harness (see lib/patches.sh).
++gpui_android = { path = "../../vendor/gpui_android" }
++android-activity = { version = "0.6", features = ["native-activity"] }
+diff --git a/native/crates/android_shell/src/lib.rs b/native/crates/android_shell/src/lib.rs
+new file mode 100644
+index 0000000..dac0ceb
+--- /dev/null
++++ b/native/crates/android_shell/src/lib.rs
+@@ -0,0 +1,21 @@
++#![cfg(target_os = "android")]
++//! Android shell for RSCode: the `cdylib` entry point.
++//! cargo-ndk builds this crate as `librscode_android.so`; the APK's
++//! NativeActivity calls `android_main` on the Rust main thread.
++//! This mirrors gpui_android's `android_main!` macro body (init, run,
++//! shutdown) with an explicit entry point so `app::run()`'s `Result` is
++//! logged instead of discarded.
++
++/// Native entry point called by android-activity once the activity exists.
++///
++/// Initialises the Android backend (logging, the GPUI platform runtime and
++/// the initial ANativeWindow) and runs the RSCode app on this thread;
++/// `run()` returns only when the GPUI application loop exits.
++#[unsafe(no_mangle)]
++pub extern "C" fn android_main(app: android_activity::AndroidApp) {
++    gpui_android::init(app);
++    if let Err(error) = app::run() {
++        eprintln!("[rscode-android] {error:#}");
++    }
++    gpui_android::shutdown();
++}
+diff --git a/native/crates/app/Cargo.toml b/native/crates/app/Cargo.toml
+index df2efb0..50694f0 100644
+--- a/native/crates/app/Cargo.toml
++++ b/native/crates/app/Cargo.toml
+@@ -8,6 +8,12 @@ license.workspace = true
+ name = "rscode"
+ path = "src/main.rs"
+ 
++# Library form of the binary crate (src/lib.rs includes src/main.rs), so the
++# Android shell crate can depend on `app` and call `run()`.
++[lib]
++name = "app"
++path = "src/lib.rs"
++
+ [lints]
+ workspace = true
+ 
+@@ -46,6 +52,12 @@ treesitter = { path = "../treesitter" }
+ image = { version = "0.25", default-features = false, features = ["png"] }
+ url = "2"
+ 
++[target.'cfg(target_os = "android")'.dependencies]
++# Android platform backend (copied into native/vendor/ by the build harness).
++# On Android the shell crate initialises it and `run()` builds the GPUI
++# application with `gpui_android::new_platform()` instead of gpui_platform.
++gpui_android = { path = "../../vendor/gpui_android" }
++
+ [target.'cfg(target_os = "macos")'.dependencies]
+ block2 = "0.6"
+ core-foundation = "0.10"
+diff --git a/native/crates/app/src/lib.rs b/native/crates/app/src/lib.rs
+new file mode 100644
+index 0000000..5118bd8
+--- /dev/null
++++ b/native/crates/app/src/lib.rs
+@@ -0,0 +1,13 @@
++// Library form of the `rscode` binary crate.
++//
++// This file only includes the binary's crate root (`src/main.rs`), so every
++// `mod` declaration resolves relative to that file's directory and every
++// `crate::` path keeps working unchanged in both forms. The binary target
++// (`[[bin]]`, path src/main.rs) is unaffected; the Android shell crate
++// depends on this library form and calls `app::run()`.
++//
++// The leading `//!` doc lines of main.rs are plain `//` comments and its
++// windows_subsystem attribute sits on the thin `main()` there instead of at
++// the crate root, because inner attributes/doc comments are rejected inside
++// an `include!` expansion (E0753).
++include!("main.rs");
+diff --git a/native/crates/app/src/main.rs b/native/crates/app/src/main.rs
+index b3b6632..6748795 100644
+--- a/native/crates/app/src/main.rs
++++ b/native/crates/app/src/main.rs
+@@ -1,9 +1,12 @@
+-//! The native app: the workbench, themed from the built-in theme files, over the running extension host.
+-//! Usage: rscode [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
+-//! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
+-//!   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
++// The native app: the workbench, themed from the built-in theme files, over the running extension host.
++// Usage: rscode [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
++// [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
++//   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
++// Plain // comments rather than //! doc lines: this file is also included by src/lib.rs (include!),
++// where inner doc comments/attributes are rejected (E0753).
+ // A GUI binary as Electron's, so a start from Explorer opens no console; cli::route_stdio_to_console finds the terminal's.
+-#![cfg_attr(windows, windows_subsystem = "windows")]
++// The windows_subsystem attribute sits on the thin main() at the end of this file instead of at
++// the crate root, for the same include!() reason as the header above.
+ 
+ #[cfg_attr(not(test), expect(dead_code, reason = "the code action menu of milestone 13 is its first desktop caller"))]
+ mod action_list;
+@@ -157,6 +160,7 @@ use exthost::scan::{ScannedExtension, scan_builtin_extensions};
+ use exthost::session::SessionPaths;
+ use exthost::Runtime;
+ use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowBounds, WindowOptions, point, prelude::*, px, size};
++#[cfg(not(target_os = "android"))]
+ use gpui_platform::application;
+ use serde_json::json;
+ use anyhow::Context as _;
+@@ -165,7 +169,7 @@ use languages::Languages;
+ use theme::load_theme;
+ use workbench::Workbench;
+ 
+-fn main() -> anyhow::Result<()> {
++pub fn run() -> anyhow::Result<()> {
+     perf::mark("code/didStartMain");
+     // electron_main_win.cc: `base::RouteStdioToConsole` unless the CLI started the app with ELECTRON_NO_ATTACH_CONSOLE.
+     #[cfg(windows)]
+@@ -190,12 +194,23 @@ fn main() -> anyhow::Result<()> {
+     let bundled = std::env::current_exe()?.parent().and_then(|macos| macos.parent()).map(|contents| contents.join("Resources/app"));
+     #[cfg(any(target_os = "linux", target_os = "windows"))]
+     let bundled = std::env::current_exe()?.parent().map(|root| root.join("resources/app"));
++    // Android has no desktop app bundle beside an executable.
++    #[cfg(target_os = "android")]
++    let bundled: Option<PathBuf> = None;
++    #[cfg(not(target_os = "android"))]
+     let bundled = bundled.filter(|app| app.join("product.json").is_file());
+     // process.ts `cwd()`: cli.rs passes its folder in `VSCODE_CWD`, `open` starts the app in `/`.
+     let working_dir = match std::env::var_os("VSCODE_CWD") {
+         Some(cwd) => PathBuf::from(cwd),
+         None => std::env::current_dir()?,
+     };
++    // Android: no VS Code checkout exists on the device. RSCODE_APP_ROOT points at the tree the
++    // Gradle asset extraction populates (see SHELL-INTEGRATION.md in the port repo); until that
++    // extraction sets it, the app root is app-root/ under the user data dir, where product.json
++    // and the built-in extensions are expected.
++    #[cfg(target_os = "android")]
++    let app_root = bundled.or_else(|| std::env::var_os("RSCODE_APP_ROOT").map(PathBuf::from)).unwrap_or_else(|| user_data.join("app-root"));
++    #[cfg(not(target_os = "android"))]
+     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
+     product::load(&app_root, product::is_bundled(&app_root));
+     if product::is_stable() {
+@@ -273,6 +288,11 @@ fn main() -> anyhow::Result<()> {
+     let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
+     let app = AppState { args: args.clone(), runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
+     let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
++    // Android builds its GPUI application on the vendored gpui_android platform;
++    // the desktop gpui_platform::application (above) is not available there.
++    #[cfg(target_os = "android")]
++    let application = gpui::Application::with_platform(gpui_android::new_platform()?);
++    #[cfg(not(target_os = "android"))]
+     let application = application();
+     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
+     application.on_reopen(|cx| {
+@@ -993,3 +1013,12 @@ fn the_vsrustium_data_folder_moves_once_and_never_over_rscode_data() {
+     assert!(legacy.is_dir() && dir.join("User/settings.json").is_file());
+     std::fs::remove_dir_all(&home).unwrap();
+ }
++
++/// Desktop entry point. Android enters through the shell crate's `android_main`,
++/// which initialises the Android backend and then calls [`run`].
++#[cfg(not(target_os = "android"))]
++#[cfg_attr(windows, windows_subsystem = "windows")]
++#[allow(dead_code, reason = "the library form is entered via run(); this entry point serves the desktop binary target")]
++fn main() -> anyhow::Result<()> {
++    run()
++}

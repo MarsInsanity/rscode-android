@@ -1,0 +1,361 @@
+diff --git a/native/crates/app/src/accessibility_signals.rs b/native/crates/app/src/accessibility_signals.rs
+index b9b26ec..d7eb534 100644
+--- a/native/crates/app/src/accessibility_signals.rs
++++ b/native/crates/app/src/accessibility_signals.rs
+@@ -2,7 +2,7 @@
+ //! `checkEnabledState`, the volume, and playback of the upstream mp3 files through NSSound, on Linux through
+ //! PipeWire's or PulseAudio's player.
+ 
+-#[cfg(unix)]
++#[cfg(any(target_os = "macos", target_os = "linux"))]
+ use std::collections::HashMap;
+ use std::path::{Path, PathBuf};
+ 
+@@ -179,6 +179,11 @@ impl SoundPlayer {
+         sound.setVolume((volume_percent / 100.) as f32);
+         sound.play();
+     }
++
++    /// Android has no NSSound, MCI or PipeWire/PulseAudio player to call from here; playback belongs to the
++    /// platform backend, so signals stay silent until it offers one.
++    #[cfg(target_os = "android")]
++    pub fn play(&mut self, _file_name: &'static str, _volume_percent: f64) {}
+ }
+ 
+ #[cfg(target_os = "windows")]
+diff --git a/native/crates/app/src/app_icon.rs b/native/crates/app/src/app_icon.rs
+index acd1ca1..0c9a98a 100644
+--- a/native/crates/app/src/app_icon.rs
++++ b/native/crates/app/src/app_icon.rs
+@@ -29,8 +29,9 @@ pub fn image(look: &str, dark: bool, bundled: bool) -> Option<&'static [u8]> {
+     }
+ }
+ 
+-/// Linux and Windows have no Dock: the window icon is the desktop file's or the executable's, as for VS Code there.
+-#[cfg(any(target_os = "linux", target_os = "windows"))]
++/// Linux, Windows and Android have no Dock: the window icon is the desktop file's or the executable's, as for VS Code
++/// there; on Android it is the APK launcher icon.
++#[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
+ pub fn image(_look: &str, _dark: bool, _bundled: bool) -> Option<&'static [u8]> {
+     None
+ }
+@@ -42,8 +43,8 @@ pub fn logo(look: &str, dark: bool) -> &'static [u8] {
+     image(look, dark, false).expect("a run outside the bundle has a PNG for every look")
+ }
+ 
+-/// The desktop file's icon, as package-linux installs it.
+-#[cfg(any(target_os = "linux", target_os = "windows"))]
++/// The desktop file's icon, as package-linux installs it; the same PNG stands in on Android, which has no desktop file.
++#[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
+ pub fn logo(_look: &str, _dark: bool) -> &'static [u8] {
+     include_bytes!("../../../../port/AppIcon.png")
+ }
+@@ -62,5 +63,5 @@ pub fn set(image: Option<&[u8]>) {
+ }
+ 
+ /// Tests run off the main thread without an NSApplication; the workbench's `app_icon` records the swap.
+-#[cfg(any(test, target_os = "linux", target_os = "windows"))]
++#[cfg(any(test, target_os = "linux", target_os = "windows", target_os = "android"))]
+ pub fn set(_image: Option<&[u8]>) {}
+diff --git a/native/crates/app/src/clipboard.rs b/native/crates/app/src/clipboard.rs
+index 3226617..84f11a5 100644
+--- a/native/crates/app/src/clipboard.rs
++++ b/native/crates/app/src/clipboard.rs
+@@ -154,6 +154,34 @@ mod pasteboard {
+     pub fn write_find_text(_text: &str) {}
+ }
+ 
++/// Android's GPUI backend carries plain text only, and GPUI's clipboard-format methods are Linux/Windows-only:
++/// the file-list and HTML companion formats are not written here, and reads find none. Text itself goes through
++/// `cx.write_to_clipboard` as elsewhere. The find text is macOS-only upstream too.
++#[cfg(all(not(test), target_os = "android"))]
++mod pasteboard {
++    use gpui::App;
++
++    /// No custom clipboard formats on Android in this backend: nothing is written under `format`.
++    pub fn write_data(_format: &str, _data: &[u8], _cx: &App) {}
++
++    /// As `write_data`: no companion format beside the text.
++    pub fn add_data(_format: &str, _data: &[u8], _cx: &App) {}
++
++    pub fn read_data(_format: &str, _cx: &App) -> Option<Vec<u8>> {
++        None
++    }
++
++    pub fn has(_format: &str, _cx: &App) -> bool {
++        false
++    }
++
++    pub fn read_find_text() -> String {
++        String::new()
++    }
++
++    pub fn write_find_text(_text: &str) {}
++}
++
+ /// Chromium's Windows clipboard: each format is the clipboard format registered under its name, through GPUI's
+ /// clipboard. The find text is macOS-only upstream.
+ #[cfg(all(not(test), target_os = "windows"))]
+diff --git a/native/crates/app/src/diagnostics.rs b/native/crates/app/src/diagnostics.rs
+index 7e8ae2f..c71955f 100644
+--- a/native/crates/app/src/diagnostics.rs
++++ b/native/crates/app/src/diagnostics.rs
+@@ -349,9 +349,10 @@ pub fn machine() -> Machine {
+     }
+ }
+ 
+-/// The running machine, as Node's `os` reports it on Linux: libuv linux.c reads `/proc/cpuinfo`, `/proc/meminfo`
+-/// (`MemAvailable` is the free memory) and cpufreq's `scaling_cur_freq`.
+-#[cfg(target_os = "linux")]
++/// The running machine, as Node's `os` reports it on Linux and Android: libuv linux.c reads `/proc/cpuinfo`,
++/// `/proc/meminfo` (`MemAvailable` is the free memory) and cpufreq's `scaling_cur_freq`, which Android exposes
++/// the same way (fields a device hides fall back to `unknown`/0 as on Linux).
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ pub fn machine() -> Machine {
+     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+     let cpuinfo = read("/proc/cpuinfo");
+@@ -400,13 +401,13 @@ pub fn machine() -> Machine {
+ }
+ 
+ /// The value of the first `key: value` line of a `/proc` file.
+-#[cfg(any(target_os = "linux", test))]
++#[cfg(any(target_os = "linux", target_os = "android", test))]
+ fn proc_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+     text.lines().find_map(|line| line.split_once(':').filter(|(name, _)| name.trim() == key).map(|(_, value)| value.trim()))
+ }
+ 
+ /// A `/proc/meminfo` entry (`MemTotal:  16314764 kB`) in bytes.
+-#[cfg(any(target_os = "linux", test))]
++#[cfg(any(target_os = "linux", target_os = "android", test))]
+ fn proc_kilobytes(meminfo: &str, key: &str) -> f64 {
+     proc_field(meminfo, key).and_then(|value| value.trim_end_matches("kB").trim().parse::<f64>().ok()).map_or(0., |kilobytes| kilobytes * 1024.)
+ }
+@@ -421,7 +422,7 @@ fn load_average() -> [f64; 3] {
+     [0.; 3]
+ }
+ 
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "android")))]
+ fn load_average() -> [f64; 3] {
+     let mut load_average = [0f64; 3];
+     // SAFETY: getloadavg writes at most the 3 elements it is given.
+@@ -429,6 +430,18 @@ fn load_average() -> [f64; 3] {
+     load_average
+ }
+ 
++/// Android's bionic libc has no `getloadavg`; the kernel's `/proc/loadavg` carries the same three averages.
++#[cfg(target_os = "android")]
++fn load_average() -> [f64; 3] {
++    let mut load_average = [0f64; 3];
++    if let Ok(text) = std::fs::read_to_string("/proc/loadavg") {
++        for (load, field) in load_average.iter_mut().zip(text.split_whitespace()) {
++            *load = field.parse().unwrap_or_default();
++        }
++    }
++    load_average
++}
++
+ /// base/node/id.ts `virtualMachineHint`: the share of external interface addresses whose MAC has a VM vendor prefix.
+ fn virtual_machine_hint() -> f64 {
+     const VM_OUIS: [&str; 7] = ["00:50:56", "00:0C:29", "00:05:69", "00:03:FF", "00:1C:42", "00:16:3E", "08:00:27"];
+@@ -500,7 +513,7 @@ fn network_interfaces() -> Vec<(String, bool)> {
+             }
+             let name = std::ffi::CStr::from_ptr(entry.ifa_name).to_string_lossy().into_owned();
+             match (*entry.ifa_addr).sa_family as i32 {
+-                #[cfg(target_os = "linux")]
++                #[cfg(any(target_os = "linux", target_os = "android"))]
+                 libc::AF_PACKET => {
+                     let link = &*(entry.ifa_addr as *const libc::sockaddr_ll);
+                     if link.sll_halen == 6 {
+diff --git a/native/crates/app/src/metered_connection.rs b/native/crates/app/src/metered_connection.rs
+index 03466b0..a9562fb 100644
+--- a/native/crates/app/src/metered_connection.rs
++++ b/native/crates/app/src/metered_connection.rs
+@@ -86,6 +86,13 @@ pub fn watch(updates: UnboundedSender<bool>) {
+     });
+ }
+ 
++/// Android reports no metered state from here (no NetworkCapabilities query in this crate): the path is sent
++/// unmetered once, as `auto`'s initial state before any OS report.
++#[cfg(target_os = "android")]
++pub fn watch(updates: UnboundedSender<bool>) {
++    let _ = updates.unbounded_send(false);
++}
++
+ #[cfg(target_os = "windows")]
+ mod cost {
+     use futures::channel::mpsc::UnboundedSender;
+diff --git a/native/crates/app/src/nls.rs b/native/crates/app/src/nls.rs
+index 479ac07..ad01015 100644
+--- a/native/crates/app/src/nls.rs
++++ b/native/crates/app/src/nls.rs
+@@ -138,8 +138,10 @@ fn os_locale() -> String {
+     languages.firstObject().map_or_else(|| "en".to_owned(), |language| language.to_string())
+ }
+ 
+-/// Chromium's locale on Linux: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set, `C` and `POSIX` as en-US.
+-#[cfg(target_os = "linux")]
++/// Chromium's locale on Linux and Android: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set, `C` and
++/// `POSIX` as en-US. Android sets none of these today, so this falls back to en-US until the backend supplies the
++/// system locale.
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ fn os_locale() -> String {
+     let variable = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()));
+     let locale = variable.as_deref().unwrap_or("C").split(['.', '@']).next().unwrap_or_default();
+diff --git a/native/crates/app/src/product.rs b/native/crates/app/src/product.rs
+index 20aba09..18e28e6 100644
+--- a/native/crates/app/src/product.rs
++++ b/native/crates/app/src/product.rs
+@@ -9,9 +9,11 @@ use serde_json::Value;
+ 
+ /// Where a packaged app keeps its files: RSCode.app/Contents/Resources/app (package-app), or
+ /// resources/app beside the binary in the Linux and Windows folders (package-linux, package-windows), as VS Code's builds.
++/// Android has no bundle beside the executable (`bundled` is `None` in main.rs); the same suffix only marks a staged
++/// `RSCODE_APP_ROOT` tree laid out like Linux's as bundled.
+ #[cfg(target_os = "macos")]
+ pub const BUNDLED_APP: &str = "Contents/Resources/app";
+-#[cfg(any(target_os = "linux", target_os = "windows"))]
++#[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
+ pub const BUNDLED_APP: &str = "resources/app";
+ 
+ /// Whether `app_root` is a packaged app's, not the VS Code tree a checkout run reads.
+diff --git a/native/crates/app/src/settings_import.rs b/native/crates/app/src/settings_import.rs
+index 8f2d3d4..bbb1b1c 100644
+--- a/native/crates/app/src/settings_import.rs
++++ b/native/crates/app/src/settings_import.rs
+@@ -26,8 +26,9 @@ pub struct Source {
+ pub fn sources(home: &Path) -> Vec<Source> {
+     #[cfg(target_os = "macos")]
+     let support = home.join("Library/Application Support");
+-    // shortcut: ignores XDG_CONFIG_HOME, read it when a user moves ~/.config.
+-    #[cfg(target_os = "linux")]
++    // shortcut: ignores XDG_CONFIG_HOME, read it when a user moves ~/.config. Android shares the Linux
++    // layout here; no desktop editor's folder exists on device, so the source filter finds nothing.
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     let support = home.join(".config");
+     // %APPDATA% is FOLDERID_RoamingAppData, moved folder included, set at logon.
+     #[cfg(target_os = "windows")]
+diff --git a/native/crates/app/src/terminal/pty.rs b/native/crates/app/src/terminal/pty.rs
+index e929cbc..1115e58 100644
+--- a/native/crates/app/src/terminal/pty.rs
++++ b/native/crates/app/src/terminal/pty.rs
+@@ -119,13 +119,13 @@ impl Pty {
+     }
+ 
+     /// childProcessMonitor.ts `hasChildProcesses`: the shell has a child process, in the foreground or a background job.
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     pub fn has_child_processes(&self) -> bool {
+         std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", self.pid)).is_ok_and(|children| !children.trim().is_empty())
+     }
+ 
+     /// node-pty `process` (pty.cc `pty_getproc` on Linux): the first argument of the foreground process group leader.
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     pub fn foreground_process(&self) -> Option<String> {
+         // SAFETY: the master fd is open while `self` lives.
+         let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+@@ -159,7 +159,7 @@ impl Pty {
+     }
+ 
+     /// The current directory of the shell (terminalProcess.ts `getCwd`, which reads `/proc/<pid>/cwd` on Linux).
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     pub fn cwd(&self) -> Option<String> {
+         std::fs::read_link(format!("/proc/{}/cwd", self.pid)).ok().map(|path| path.to_string_lossy().into_owned())
+     }
+diff --git a/native/crates/app/src/update/install.rs b/native/crates/app/src/update/install.rs
+index f1572a9..a26986c 100644
+--- a/native/crates/app/src/update/install.rs
++++ b/native/crates/app/src/update/install.rs
+@@ -24,6 +24,13 @@ pub fn running_bundle() -> Option<PathBuf> {
+     folder.join("resources/app").is_dir().then_some(folder)
+ }
+ 
++/// Android installs and updates come through the APK, never in place beside the executable: no bundle, so the
++/// update service stays disabled (`DisablementReason::NotBuilt`).
++#[cfg(target_os = "android")]
++pub fn running_bundle() -> Option<PathBuf> {
++    None
++}
++
+ /// Squirrel.Mac's `<bundle id>.ShipIt` cache folder: the download (`update`, removed at startup) and the helper's log.
+ pub fn shipit_dir() -> PathBuf {
+     let id = crate::product::get("darwinBundleIdentifier").as_str().expect("product.json has darwinBundleIdentifier");
+diff --git a/native/crates/app/src/workbench.rs b/native/crates/app/src/workbench.rs
+index 372d692..e10f3d8 100644
+--- a/native/crates/app/src/workbench.rs
++++ b/native/crates/app/src/workbench.rs
+@@ -2463,7 +2463,7 @@ fn is_tahoe_or_newer() -> bool {
+     *TAHOE
+ }
+ 
+-#[cfg(any(target_os = "linux", target_os = "windows"))]
++#[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
+ fn is_tahoe_or_newer() -> bool {
+     false
+ }
+diff --git a/native/crates/app/src/workbench/host.rs b/native/crates/app/src/workbench/host.rs
+index 97db55f..f069c96 100644
+--- a/native/crates/app/src/workbench/host.rs
++++ b/native/crates/app/src/workbench/host.rs
+@@ -506,5 +506,14 @@ fn set_always_on_top(window: &Window, on_top: bool) {
+     }
+ }
+ 
++/// Android has one activity window and no floating window level in the GPUI backend: never always on top.
++#[cfg(target_os = "android")]
++pub(super) fn is_always_on_top(_window: &Window) -> bool {
++    false
++}
++
++#[cfg(target_os = "android")]
++fn set_always_on_top(_window: &Window, _on_top: bool) {}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/native/crates/app/src/workbench/process_explorer.rs b/native/crates/app/src/workbench/process_explorer.rs
+index 29ebab5..478c40b 100644
+--- a/native/crates/app/src/workbench/process_explorer.rs
++++ b/native/crates/app/src/workbench/process_explorer.rs
+@@ -305,7 +305,7 @@ impl ProcessExplorer {
+         let pid = std::process::id();
+         #[cfg(target_os = "macos")]
+         let total_memory = NSProcessInfo::processInfo().physicalMemory() as f64;
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "android"))]
+         // SAFETY: sysconf takes a name constant; no pointers pass.
+         let total_memory = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as f64 * libc::sysconf(libc::_SC_PAGESIZE) as f64 };
+         // ps::list_processes reads each process's working set in bytes on Windows.
+diff --git a/native/crates/app/src/workbench/quick_input_view.rs b/native/crates/app/src/workbench/quick_input_view.rs
+index 0ebe2d6..e36d8cd 100644
+--- a/native/crates/app/src/workbench/quick_input_view.rs
++++ b/native/crates/app/src/workbench/quick_input_view.rs
+@@ -1252,6 +1252,9 @@ fn system_reduces_transparency() -> bool {
+     // shortcut: Windows' transparency effects setting is not read; port/ledger.md M24 row app/src/workbench/accessibility.rs:531.
+     #[cfg(target_os = "windows")]
+     return false;
++    // shortcut: Android's reduced-transparency setting is not read from here; the backend owns window decor.
++    #[cfg(target_os = "android")]
++    return false;
+ }
+ 
+ #[cfg(test)]
+diff --git a/native/crates/app/src/workbench/shell_command.rs b/native/crates/app/src/workbench/shell_command.rs
+index d268bbf..d133cd8 100644
+--- a/native/crates/app/src/workbench/shell_command.rs
++++ b/native/crates/app/src/workbench/shell_command.rs
+@@ -72,6 +72,13 @@ fn shell_script(app_root: &Path) -> PathBuf {
+     app_root.ancestors().nth(2).unwrap_or(app_root).join("bin").join(application_name())
+ }
+ 
++/// Android has no PATH, `/usr/local/bin` or shell-command link to install; the missing script makes
++/// `shell_command_link` report it, as a checkout without the script does.
++#[cfg(target_os = "android")]
++fn shell_script(app_root: &Path) -> PathBuf {
++    app_root.join("bin/code")
++}
++
+ /// The folder in PATH the command goes to: on Linux the user's own, which needs no privileges and which the
+ /// desktop file's `Exec=<applicationName>` finds.
+ fn command_folder() -> PathBuf {

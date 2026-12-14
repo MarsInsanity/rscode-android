@@ -1,0 +1,41 @@
+diff --git a/native/crates/app/src/main.rs b/native/crates/app/src/main.rs
+index b3b6632..daae6df 100644
+--- a/native/crates/app/src/main.rs
++++ b/native/crates/app/src/main.rs
+@@ -959,10 +959,35 @@ fn a_checkout_run_scans_the_port_extensions() {
+ 
+ /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.
+ pub(crate) fn home_dir() -> Option<PathBuf> {
++    #[cfg(target_os = "android")]
++    {
++        // Android has no HOME. The Java host sets these to the app-private
++        // files directory before the native thread starts.
++        if let Some(dir) = std::env::var_os("RSCODE_HOME") {
++            return Some(PathBuf::from(dir));
++        }
++    }
+     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+ }
+ 
+ fn default_user_data() -> anyhow::Result<PathBuf> {
++    #[cfg(target_os = "android")]
++    {
++        // Keep all state inside the app's private storage. SAF documents are
++        // staged in the cache directory by FilePickerActivity.
++        let base = PathBuf::from(
++            std::env::var_os("RSCODE_USER_DATA")
++                .or_else(|| std::env::var_os("RSCODE_HOME"))
++                .unwrap_or_default(),
++        );
++        let dir = if base.as_os_str().is_empty() {
++            PathBuf::from("rscode-user-data")
++        } else {
++            base.join("rscode-user-data")
++        };
++        std::fs::create_dir_all(&dir)?;
++        return Ok(dir);
++    }
+     let home = home_dir().ok_or_else(|| anyhow::anyhow!("HOME or USERPROFILE is not set"))?;
+     // Artur: all user data lives in ~/.rscode, product.json `dataFolderName`.
+     let dir = home.join(".rscode");
+

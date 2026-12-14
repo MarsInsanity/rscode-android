@@ -1,0 +1,82 @@
+diff --git a/native/crates/app/src/main.rs b/native/crates/app/src/main.rs
+--- a/native/crates/app/src/main.rs
++++ b/native/crates/app/src/main.rs
+@@ -180,6 +180,11 @@
+     if args.get(1).is_some_and(|arg| arg == update::install::APPLY_UPDATE) {
+         return update::install::apply_update(&args[2..]);
+     }
++    // Android: the app process never receives `--node` (there is no command line to carry it)
++    // and no Bun binary exists on device, so the bundled Node launcher always runs the host.
++    #[cfg(target_os = "android")]
++    let runtime = Runtime::Node;
++    #[cfg(not(target_os = "android"))]
+     let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
+     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
+     let user_data = match flag_value("--user-data-dir") {
+@@ -212,6 +217,44 @@
+     let app_root = bundled.or_else(|| std::env::var_os("RSCODE_APP_ROOT").map(PathBuf::from)).unwrap_or_else(|| user_data.join("app-root"));
+     #[cfg(not(target_os = "android"))]
+     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
++    // Android extension-host environment. There is no /tmp, HOME or usable working directory on
++    // device (the app process starts with cwd `/`), and the host child inherits this process's
++    // environment, so settle what it needs before any window or host thread starts. Values
++    // native init already set (gpui_android: RSCODE_HOME/RSCODE_USER_DATA/RSCODE_APP_ROOT, and
++    // RSCODE_NODE_BIN/TMPDIR when the Java bridge supplies them) are honoured; the rest derive
++    // from the app-private directories: TMPDIR is a cache directory under the files directory
++    // (created here), HOME is the files directory and the working directory is the app root.
++    // NODE_PATH is the staged tree's node_modules, beside and inside out-exthost/.
++    #[cfg(target_os = "android")]
++    {
++        let files_dir = std::env::var_os("RSCODE_HOME")
++            .filter(|dir| !dir.is_empty())
++            .map(PathBuf::from)
++            .unwrap_or_else(|| user_data.parent().filter(|dir| !dir.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| user_data.clone()));
++        let tmp = std::env::var_os("TMPDIR")
++            .filter(|dir| !dir.is_empty())
++            .or_else(|| std::env::var_os("RSCODE_CACHE_DIR").filter(|dir| !dir.is_empty()))
++            .map(PathBuf::from)
++            .unwrap_or_else(|| files_dir.join("cache"));
++        let _ = std::fs::create_dir_all(&tmp);
++        let home = std::env::var_os("HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from).unwrap_or_else(|| files_dir.clone());
++        let cwd = std::env::var_os("VSCODE_CWD").filter(|dir| !dir.is_empty()).map(PathBuf::from).unwrap_or_else(|| app_root.clone());
++        let node_path = format!("{}:{}", app_root.join("node_modules").display(), app_root.join("out-exthost/node_modules").display());
++        // SAFETY: in Rust 2024 `set_var` is unsafe because another thread could read the
++        // environment concurrently. This is run()'s single-threaded startup: no launch, GPUI
++        // or exthost session thread has been spawned yet, and every later thread (the host
++        // session included) is created after these writes, so nothing reads them mid-write.
++        unsafe {
++            std::env::set_var("TMPDIR", &tmp);
++            std::env::set_var("HOME", &home);
++            std::env::set_var("VSCODE_CWD", &cwd);
++            std::env::set_var("NODE_PATH", &node_path);
++            std::env::set_var("RSCODE_APP_ROOT", &app_root);
++        }
++        let _ = std::env::set_current_dir(&cwd);
++    }
++    #[cfg(target_os = "android")]
++    let working_dir = std::env::var_os("VSCODE_CWD").map(PathBuf::from).unwrap_or_else(|| app_root.clone());
+     product::load(&app_root, product::is_bundled(&app_root));
+     if product::is_stable() {
+         config::registry::use_stable_quality();
+diff --git a/native/crates/exthost/src/lib.rs b/native/crates/exthost/src/lib.rs
+--- a/native/crates/exthost/src/lib.rs
++++ b/native/crates/exthost/src/lib.rs
+@@ -77,6 +77,18 @@
+ impl Runtime {
+     /// The runtime next to the running executable (RSCode.app ships bun in Contents/MacOS), else the one on PATH.
+     pub fn executable(self) -> PathBuf {
++        // Android: `current_exe()` is the system's app_process64, useless here. The bundled
++        // Node launcher ships as libnode_bin.so in the APK's native library directory (the
++        // only exec-allowed place) and native init passes its absolute path as
++        // RSCODE_NODE_BIN; use it verbatim. Unset, the bare launcher name is returned so the
++        // spawn failure names the missing binary instead of a system executable.
++        #[cfg(target_os = "android")]
++        if matches!(self, Runtime::Node) {
++            if let Some(node_bin) = std::env::var_os("RSCODE_NODE_BIN").filter(|node_bin| !node_bin.is_empty()) {
++                return PathBuf::from(node_bin);
++            }
++            return PathBuf::from("libnode_bin.so");
++        }
+         let name = match self {
+             Runtime::Bun => "bun",
+             Runtime::Node => "node",

@@ -1,0 +1,5 @@
+// Root build file. The APK is built by the :app module; cargo-ndk places the
+// Rust shared library in ../../jniLibs before this project is assembled.
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+}

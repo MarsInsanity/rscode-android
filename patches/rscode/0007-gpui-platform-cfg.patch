@@ -1,0 +1,23 @@
+diff --git a/native/crates/app/Cargo.toml b/native/crates/app/Cargo.toml
+index df2efb0..463d675 100644
+--- a/native/crates/app/Cargo.toml
++++ b/native/crates/app/Cargo.toml
+@@ -30,7 +30,6 @@ ttf-parser = "0.25"
+ wuff = "0.2"
+ raw-window-handle = "0.6"
+ gpui.workspace = true
+-gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+ icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+ serde.workspace = true
+ pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+@@ -46,6 +45,10 @@ treesitter = { path = "../treesitter" }
+ image = { version = "0.25", default-features = false, features = ["png"] }
+ url = "2"
+ 
++[target.'cfg(not(target_os = "android"))'.dependencies]
++# gpui_platform has no Android backend; gpui_android supplies it there.
++gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
++
+ [target.'cfg(target_os = "macos")'.dependencies]
+ block2 = "0.6"
+ core-foundation = "0.10"

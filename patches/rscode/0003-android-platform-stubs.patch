@@ -1,0 +1,321 @@
+diff --git a/native/crates/app/src/webview.rs b/native/crates/app/src/webview.rs
+--- a/native/crates/app/src/webview.rs
++++ b/native/crates/app/src/webview.rs
+@@ -2,6 +2,9 @@
+ //! answers it, shared by the native views: a WKWebView on macOS (`macos.rs`), a WebKitGTK view on Linux (`linux.rs`), a
+ //! WebView2 on Windows (`windows.rs`). Each `Native` creates, places and focuses its view and hands requests and
+ //! messages to `Resources`; everything else is here.
++//!
++//! Webviews are unsupported on Android in this patch set: `android.rs` supplies inert stubs and
++//! `supported()` is false, so the workbench renders its ordinary editors instead of a native view.
+ 
+ use std::cell::RefCell;
+ use std::path::{Component, Path, PathBuf};
+@@ -31,6 +34,12 @@
+ use windows::Native;
+ #[cfg(target_os = "windows")]
+ pub use windows::{ClipView, Retained, View, place, supported};
++#[cfg(target_os = "android")]
++mod android;
++#[cfg(target_os = "android")]
++use android::Native;
++#[cfg(target_os = "android")]
++pub use android::{ClipView, Retained, View, place, supported};
+ 
+ /// A key the host page left unhandled (`did-keydown`), dispatched in GPUI.
+ #[cfg(not(target_os = "linux"))]
+diff --git a/native/crates/app/src/webview/android.rs b/native/crates/app/src/webview/android.rs
+new file mode 100644
+--- /dev/null
++++ b/native/crates/app/src/webview/android.rs
+@@ -0,0 +1,83 @@
++//! Android has no native webview in this patch set: the Rust backend in `vendor/gpui_android`
++//! owns the platform side and the Java host renders the workbench. These stubs keep the shared
++//! webview code compiling without any Java/JNI calls here. `supported()` is always false, so
++//! workbench panels never create a webview and use their ordinary editors instead.
++
++use std::rc::Rc;
++
++use gpui::{App, Bounds, Pixels, Window};
++
++use super::{Resources, Webview};
++
++/// `objc2::rc::Retained` on macOS; an ordinary reference-counted pointer is enough for the inert views here.
++pub type Retained<T> = Rc<T>;
++
++/// The placeholder native view. No view is ever created on Android (`supported()` is false).
++#[derive(Clone)]
++pub struct View;
++
++/// The placeholder native view owner. Every operation is a no-op: there is no view to message or place.
++pub(super) struct Native;
++
++impl Native {
++    pub(super) fn new(_window: &Window, _resources: Rc<Resources>, _url: String) -> Self {
++        Native
++    }
++
++    pub(super) fn view(&self) -> View {
++        View
++    }
++
++    pub(super) fn hide(&self) {}
++
++    pub(super) fn take_keyboard(&self) {}
++
++    pub(super) fn release_keyboard(&self) {}
++
++    pub(super) fn has_keyboard(&self) -> bool {
++        false
++    }
++
++    pub(super) fn edit_command(&self, _command: &str) {}
++
++    pub(super) fn open_inspector(&self) {}
++
++    pub(super) fn evaluate(&self, _script: &str) {}
++}
++
++/// Webviews are unsupported on Android in this patch set.
++pub fn supported() -> bool {
++    false
++}
++
++/// Nothing to place: `supported()` keeps webviews from ever being created on Android.
++pub fn place(_view: &View, _window: &Window, _bounds: Bounds<Pixels>, _cx: &mut App) {}
++
++/// A no-op stand-in for the macOS/GTK clipping view used by editor insets and notebooks.
++pub struct ClipView;
++
++impl ClipView {
++    pub fn new(_window: &Window, _webview: &Webview) -> Retained<Self> {
++        Rc::new(ClipView)
++    }
++
++    pub fn hide(&self) {}
++
++    pub fn remove(&self) {}
++
++    #[allow(clippy::too_many_arguments, reason = "matches the platform ClipView::place surface")]
++    pub fn place(
++        &self,
++        _view: &View,
++        _window: &Window,
++        _bounds: Bounds<Pixels>,
++        _frame: Bounds<Pixels>,
++        _hit_rects: Vec<Bounds<Pixels>>,
++        _hole: Option<Bounds<Pixels>>,
++        _cx: &mut App,
++    ) {
++    }
++}
++
++// `dispatch_page_keystroke` is defined in webview.rs for every non-Linux target, Android included;
++// no re-export is needed here.
+diff --git a/native/crates/app/src/keyboard_layout.rs b/native/crates/app/src/keyboard_layout.rs
+--- a/native/crates/app/src/keyboard_layout.rs
++++ b/native/crates/app/src/keyboard_layout.rs
+@@ -55,6 +55,30 @@
+     pub alt: bool,
+     pub meta: bool,
+ }
++
++/// Android has no native keyboard-layout API in this patch set. GPUI's `Keystroke` already carries the
++/// key, so there is no native event to resolve; an empty layout makes the shared mapper fall back to
++/// dispatching on key codes.
++#[cfg(target_os = "android")]
++mod android {
++    use serde_json::{Value, json};
++
++    use super::KeyEvent;
++
++    pub fn current_key_event() -> Option<KeyEvent> {
++        None
++    }
++
++    pub fn current_layout_info() -> Value {
++        Value::Null
++    }
++
++    pub fn current_raw_mapping() -> Value {
++        json!({})
++    }
++}
++#[cfg(target_os = "android")]
++pub use android::{current_key_event, current_layout_info, current_raw_mapping};
+ 
+ /// `std::iscntrl` of macOS's libc (`iswcntrl` of Windows') on a UTF-16 unit: C0, DEL and C1.
+ #[cfg(any(target_os = "macos", target_os = "windows", test))]
+diff --git a/native/crates/app/src/power.rs b/native/crates/app/src/power.rs
+--- a/native/crates/app/src/power.rs
++++ b/native/crates/app/src/power.rs
+@@ -24,6 +24,12 @@
+ use windows::{Assertion, create_assertion, release_assertion, screen_locked};
+ #[cfg(target_os = "windows")]
+ pub use windows::{animations_disabled, high_contrast, on_battery_power, screen_reader, system_idle_time, thermal_state, watch, watch_accessibility_display};
++#[cfg(target_os = "android")]
++mod android;
++#[cfg(target_os = "android")]
++use android::{Assertion, create_assertion, release_assertion, screen_locked};
++#[cfg(target_os = "android")]
++pub use android::{animations_disabled, high_contrast, on_battery_power, screen_reader, system_idle_time, thermal_state, watch, watch_accessibility_display};
+ 
+ /// powerMonitor.getSystemIdleState (Chromium `CalculateIdleState`): locked first, then idle past the threshold.
+ pub fn system_idle_state(threshold: u64) -> &'static str {
+diff --git a/native/crates/app/src/power/android.rs b/native/crates/app/src/power/android.rs
+new file mode 100644
+--- /dev/null
++++ b/native/crates/app/src/power/android.rs
+@@ -0,0 +1,50 @@
++//! Android has no D-Bus, AppKit or Win32 power APIs in this patch set. These inert values keep the
++//! shared `IPowerService` request handling and the unattended-restart checks compiling; the OS-side
++//! power events belong to the Rust backend/JNI host, not to this crate.
++
++use futures::channel::mpsc::UnboundedSender;
++
++use super::PowerEvent;
++
++/// No OS assertion is held on Android; the blocker id still counts, as in the other backends.
++pub(super) type Assertion = ();
++
++pub(super) fn create_assertion(_blocker_type: &str) -> Option<Assertion> {
++    None
++}
++
++pub(super) fn release_assertion(_assertion: Assertion) {}
++
++pub(super) fn screen_locked() -> bool {
++    false
++}
++
++pub fn system_idle_time() -> u64 {
++    0
++}
++
++pub fn thermal_state() -> &'static str {
++    "unknown"
++}
++
++pub fn on_battery_power() -> bool {
++    false
++}
++
++pub fn animations_disabled() -> bool {
++    false
++}
++
++pub fn screen_reader() -> bool {
++    false
++}
++
++pub fn high_contrast() -> bool {
++    false
++}
++
++/// Nothing watches power events on Android in this patch set.
++pub fn watch(_events: UnboundedSender<PowerEvent>) {}
++
++/// No accessibility display to watch on Android in this patch set.
++pub fn watch_accessibility_display(_changed: UnboundedSender<()>) {}
+diff --git a/native/crates/app/src/dialog.rs b/native/crates/app/src/dialog.rs
+--- a/native/crates/app/src/dialog.rs
++++ b/native/crates/app/src/dialog.rs
+@@ -1,6 +1,7 @@
+ //! `nativeHostService.showMessageBox` with a checkbox: Electron's macOS message box is an NSAlert sheet whose
+ //! suppression button carries `checkboxLabel`, its Linux one a GTK message dialog with a check button (linux.rs), its
+ //! Windows one a task dialog with verification text (windows.rs). GPUI's `Window::prompt` has neither.
++//! Android has no native message box in this patch set, so the workbench's custom dialog is used instead.
+ 
+ #[cfg(target_os = "linux")]
+ mod linux;
+@@ -81,8 +82,11 @@
+     let owner = windows::owner(window);
+     #[cfg(target_os = "linux")]
+     let native_box = x_window.is_some();
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+     let native_box = true;
++    // No native message box on Android: fall through to the workbench's custom dialog below.
++    #[cfg(target_os = "android")]
++    let native_box = false;
+     // Weak: the task waits on the custom dialog's answer, whose sender the workbench holds while the dialog is open.
+     let workbench = crate::workbench::auxiliary_windows::window_workbench(window, cx).map(|workbench| workbench.downgrade());
+     let (message, detail, checkbox) = (message.to_owned(), detail.map(str::to_owned), checkbox.map(|(label, checked)| (label.to_owned(), checked)));
+diff --git a/native/crates/app/src/policy.rs b/native/crates/app/src/policy.rs
+--- a/native/crates/app/src/policy.rs
++++ b/native/crates/app/src/policy.rs
+@@ -19,6 +19,16 @@
+ mod windows;
+ #[cfg(target_os = "windows")]
+ pub use windows::{WATCHED_PATH, watch_policy_changes};
++/// Android has no managed-policy source in this patch set; policies come from the settings registry.
++#[cfg(target_os = "android")]
++mod android {
++    pub const WATCHED_PATH: &str = "";
++
++    /// No OS policy watcher on Android, so policy changes are never pushed.
++    pub fn watch_policy_changes(_path: &str, _on_change: impl Fn() + Send + 'static) {}
++}
++#[cfg(target_os = "android")]
++pub use android::{WATCHED_PATH, watch_policy_changes};
+ 
+ /// product.json `darwinBundleIdentifier`.
+ pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.rscode";
+@@ -26,7 +36,7 @@
+ /// `createWatcher(productName, policyDefinitions)`'s first update: the value of every policy the registry
+ /// defines, read as the type `PolicyConfiguration.toPolicyDefinitionType` gives its setting.
+ /// filePolicyService.ts on Linux reads any JSON value under a defined policy name: no bundle id, no type check.
+-#[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(unused_variables, reason = "only macOS reads the application's bundle id"))]
++#[cfg_attr(any(target_os = "linux", target_os = "windows", target_os = "android"), allow(unused_variables, reason = "only macOS reads the application's bundle id"))]
+ pub fn read_native_policies(registry: &Registry, application: &str) -> PolicyValues {
+     #[cfg(target_os = "linux")]
+     let file = linux::read_policy_file(std::path::Path::new(WATCHED_PATH));
+@@ -41,6 +51,8 @@
+         let value = macos::read_preference(application, &name, kind);
+         #[cfg(target_os = "windows")]
+         let value = windows::read_policy(&name, kind);
++        #[cfg(target_os = "android")]
++        let value: Option<Value> = None;
+         if let Some(value) = value {
+             values.insert(name, value);
+         }
+diff --git a/native/crates/app/src/system_wide_keybindings.rs b/native/crates/app/src/system_wide_keybindings.rs
+--- a/native/crates/app/src/system_wide_keybindings.rs
++++ b/native/crates/app/src/system_wide_keybindings.rs
+@@ -22,6 +22,36 @@
+ mod windows;
+ #[cfg(target_os = "windows")]
+ pub use windows::HotKeys;
++#[cfg(target_os = "android")]
++mod android {
++    use futures::channel::mpsc::UnboundedSender;
++
++    use super::{Candidate, ShortcutRegistry};
++
++    /// Android has no OS global-shortcut API in this patch set: no accelerator can be registered and
++    /// no press is ever reported. The Java host owns key events.
++    pub struct HotKeys;
++
++    impl HotKeys {
++        pub fn new(_presses: UnboundedSender<u32>) -> Self {
++            HotKeys
++        }
++
++        pub fn accelerator(&self, _id: u32) -> Option<&str> {
++            None
++        }
++    }
++
++    impl ShortcutRegistry for HotKeys {
++        fn register(&mut self, _binding: &Candidate) -> bool {
++            false
++        }
++
++        fn unregister(&mut self, _accelerator: &str) {}
++    }
++}
++#[cfg(target_os = "android")]
++pub use android::HotKeys;
+ 
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct Candidate {

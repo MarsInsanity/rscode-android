@@ -1,0 +1,15 @@
+diff --git a/native/crates/storage/Cargo.toml b/native/crates/storage/Cargo.toml
+index 2e46b92..0fa774a 100644
+--- a/native/crates/storage/Cargo.toml
++++ b/native/crates/storage/Cargo.toml
+@@ -14,6 +14,10 @@ rusqlite = "0.37"
+ serde.workspace = true
+ serde_json.workspace = true
+ 
++# Android's NDK ships no SQLite library to link either.
++[target.'cfg(target_os = "android")'.dependencies]
++rusqlite = { version = "0.37", features = ["bundled"] }
++
+ # Windows ships no SQLite library to link; upstream's @vscode/sqlite3 builds its own copy there too.
+ [target.'cfg(target_os = "windows")'.dependencies]
+ rusqlite = { version = "0.37", features = ["bundled"] }

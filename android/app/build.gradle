@@ -1,0 +1,67 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.rscode.android'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.rscode.android'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    sourceSets {
+        main {
+            // cargo-ndk writes the cdylib here, one folder per ABI.
+            jniLibs.srcDirs = ['../jniLibs']
+            assets.srcDirs = ['src/main/assets']
+        }
+    }
+
+    signingConfigs {
+        builder {
+            def ks = System.getenv('RSCODE_KEYSTORE')
+            def pass = System.getenv('RSCODE_KEYSTORE_PASSWORD')
+            def alias = System.getenv('RSCODE_KEY_ALIAS') ?: 'rscode'
+            if (ks != null && file(ks).exists()) {
+                storeFile file(ks)
+                storePassword pass ?: 'android'
+                keyAlias alias
+                keyPassword pass ?: 'android'
+            }
+            // Otherwise Gradle's own debug key signs debug builds; release
+            // builds without a keystore fail with a clear signing error.
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Gradle generates a local debug key automatically.
+        }
+        release {
+            // Testing builds use the debug key unless a release keystore is
+            // supplied. Distribution builds on GitHub Actions set the env vars.
+            if (System.getenv('RSCODE_KEYSTORE') != null) {
+                signingConfig signingConfigs.builder
+            } else {
+                signingConfig signingConfigs.debug
+            }
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packagingOptions {
+        // Extract native libs into nativeLibraryDir: the bundled Node
+        // launcher is executed from there (Android forbids exec from files/).
+        jniLibs { useLegacyPackaging = true }
+    }
+}

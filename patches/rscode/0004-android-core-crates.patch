@@ -1,0 +1,173 @@
+diff --git a/native/crates/exthost/src/main_thread_secret_state.rs b/native/crates/exthost/src/main_thread_secret_state.rs
+--- a/native/crates/exthost/src/main_thread_secret_state.rs
++++ b/native/crates/exthost/src/main_thread_secret_state.rs
+@@ -3,7 +3,8 @@
+ //! each secret as a generic password item instead: service `Code - OSS Secret Storage`, account the same
+ //! `{"extensionId","key"}` key, so the Keychain encrypts it and no key handling is needed here. On Linux each
+ //! secret is a Secret Service item with the same `service` and `account` attributes (keytar's layout), on Windows a
+-//! Credential Manager credential (windows.rs).
++//! Credential Manager credential (windows.rs). Android has no secret store wired here (the Keystore is reached
++//! through Java), so `keychain` reports it unavailable and secrets stay in memory.
+ 
+ use std::collections::BTreeMap;
+ 
+@@ -21,12 +22,13 @@ use crate::rpc::{Arg, Message, Reply};
+ use futures::executor::block_on;
+ #[cfg(target_os = "linux")]
+ use oo7::Error as KeychainError;
+-#[cfg(target_os = "windows")]
++#[cfg(any(target_os = "windows", target_os = "android"))]
+ use std::io::Error as KeychainError;
+ 
+ #[cfg(target_os = "windows")]
+ mod windows;
+ 
++#[cfg_attr(target_os = "android", allow(dead_code, reason = "the in-memory store names no service"))]
+ const SERVICE: &str = "Code - OSS Secret Storage";
+ /// errSecItemNotFound.
+ #[cfg(target_os = "macos")]
+@@ -67,6 +69,13 @@ impl MainThreadSecretState {
+         Ok(MainThreadSecretState { secrets: Secrets::CredentialManager { service: SERVICE.to_owned() } })
+     }
+ 
++    /// No secret store is wired on Android: the caller falls back to `in_memory` on this error, as upstream does
++    /// when safeStorage has no encryption.
++    #[cfg(target_os = "android")]
++    pub fn keychain() -> Result<Self, KeychainError> {
++        Err(KeychainError::new(std::io::ErrorKind::Unsupported, "secret storage is not available on Android"))
++    }
++
+     pub fn in_memory() -> Self {
+         MainThreadSecretState { secrets: Secrets::Memory(BTreeMap::new()) }
+     }
+@@ -204,6 +213,14 @@ impl MainThreadSecretState {
+         }
+     }
+ 
++    /// The account of every secret, for `secretStorageService.keys()`.
++    #[cfg(target_os = "android")]
++    fn accounts(&self) -> Result<Vec<String>, KeychainError> {
++        match &self.secrets {
++            Secrets::Memory(secrets) => Ok(secrets.keys().cloned().collect()),
++        }
++    }
++
+     /// The account of every secret, for `secretStorageService.keys()`.
+     #[cfg(target_os = "macos")]
+     fn accounts(&self) -> Result<Vec<String>, KeychainError> {
+diff --git a/native/crates/exthost/src/request/android.rs b/native/crates/exthost/src/request/android.rs
+new file mode 100644
+--- /dev/null
++++ b/native/crates/exthost/src/request/android.rs
+@@ -0,0 +1,21 @@
++//! request.rs on Android: no HTTP client is linked and the system has no curl binary, so a request is an error;
++//! there is no system proxy reader and no GSS-API binding either.
++
++use anyhow::bail;
++
++use super::{Request, Response, SessionProxy};
++
++/// proxy-agent asks only when neither `http.proxy` nor the proxy variables name a proxy; Android's proxy is read
++/// by the Java networking stack, not here, so there is nothing to resolve.
++pub(super) fn resolve_proxy_with(_url: &str, _proxy: Option<&SessionProxy>) -> Option<String> {
++    Some("DIRECT".to_owned())
++}
++
++// No GSS-API binding on Android, as on Linux: a proxy that needs Kerberos fails.
++pub(super) fn lookup_kerberos_authorization(_spn: &str) -> anyhow::Result<String> {
++    bail!("Kerberos is not available on Android")
++}
++
++pub(super) fn send(_options: &Request, _proxy: Option<&SessionProxy>, _proxy_authorization: Option<&str>) -> anyhow::Result<Response> {
++    bail!("HTTP requests are not available on Android")
++}
+diff --git a/native/crates/exthost/src/request.rs b/native/crates/exthost/src/request.rs
+--- a/native/crates/exthost/src/request.rs
++++ b/native/crates/exthost/src/request.rs
+@@ -6,6 +6,8 @@ use std::time::Duration;
+ 
+ use anyhow::bail;
+ 
++#[cfg(target_os = "android")]
++mod android;
+ #[cfg(any(target_os = "linux", target_os = "windows"))]
+ mod linux;
+ #[cfg(target_os = "macos")]
+@@ -14,6 +16,8 @@ mod macos;
+ mod proxy_rules;
+ #[cfg(target_os = "windows")]
+ mod windows;
++#[cfg(target_os = "android")]
++use android::{lookup_kerberos_authorization, resolve_proxy_with, send};
+ #[cfg(target_os = "linux")]
+ use linux::{lookup_kerberos_authorization, resolve_proxy_with, send};
+ #[cfg(target_os = "windows")]
+diff --git a/native/crates/exthost/src/stores/mod.rs b/native/crates/exthost/src/stores/mod.rs
+--- a/native/crates/exthost/src/stores/mod.rs
++++ b/native/crates/exthost/src/stores/mod.rs
+@@ -811,6 +811,10 @@ pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "da
+ pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "linux-arm64" } else { "linux-x64" };
+ #[cfg(target_os = "windows")]
+ pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "win32-arm64" } else { "win32-x64" };
++// The Marketplace has no Android target: a name of its own keeps every native build out, so only `universal` and
++// `undefined` extensions match, and the update feed has no file for it (app/update.rs).
++#[cfg(target_os = "android")]
++pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "android-arm64" } else { "android-x64" };
+ pub const UNDEFINED: &str = "undefined";
+ pub const UNIVERSAL: &str = "universal";
+ pub const UNKNOWN: &str = "unknown";
+diff --git a/native/crates/files/Cargo.toml b/native/crates/files/Cargo.toml
+--- a/native/crates/files/Cargo.toml
++++ b/native/crates/files/Cargo.toml
+@@ -16,9 +16,13 @@ serde.workspace = true
+ serde_json.workspace = true
+ # FSEvents on macOS, as upstream's @parcel/watcher.
+ notify = "9"
+-# NSFileManager trashItemAtURL, as Electron's shell.trashItem.
+-trash = "5"
+ 
+ [target.'cfg(unix)'.dependencies]
+ # errno.h's EMFILE, which std's io::ErrorKind names only on nightly.
+ libc = "0.2"
++
++# Android has no desktop trash (the MediaStore bin is no file API), so disk.rs deletes permanently there and
++# trash, which has no Android backend, is not built.
++[target.'cfg(not(target_os = "android"))'.dependencies]
++# NSFileManager trashItemAtURL, as Electron's shell.trashItem.
++trash = "5"
+diff --git a/native/crates/files/src/disk.rs b/native/crates/files/src/disk.rs
+--- a/native/crates/files/src/disk.rs
++++ b/native/crates/files/src/disk.rs
+@@ -303,9 +303,11 @@ impl FileSystem for Disk {
+     }
+ 
+     /// `use_trash` moves the item to the Trash as Electron's `shell.trashItem` (NSFileManager `trashItemAtURL`;
+-    /// on Linux the freedesktop.org trash, as GIO's `g_file_trash` that Electron calls there).
++    /// on Linux the freedesktop.org trash, as GIO's `g_file_trash` that Electron calls there). Android has no
++    /// desktop trash, so there the item is deleted for good, the answer `enable_trash` gives.
+     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> Result<()> {
+         let target = &path(resource)?;
++        #[cfg(not(target_os = "android"))]
+         if use_trash {
+             #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "only macOS sets a delete method"))]
+             let mut context = trash::TrashContext::default();
+@@ -313,6 +315,9 @@ impl FileSystem for Disk {
+             trash::macos::TrashContextExtMacos::set_delete_method(&mut context, trash::macos::DeleteMethod::NsFileManager);
+             return context.delete(target).map_err(|err| provider_error(UNKNOWN, err.to_string()));
+         }
++        // Android's MediaStore bin is not a file API and the trash crate is not built there: a delete removes.
++        #[cfg(target_os = "android")]
++        let _ = use_trash;
+         let is_dir = std::fs::symlink_metadata(target).is_ok_and(|metadata| metadata.is_dir());
+         let removed = match (is_dir, recursive) {
+             (true, true) => std::fs::remove_dir_all(target),
+@@ -349,7 +354,8 @@ impl crate::operations::WorkingCopyFiles for Disk {
+     fn did_run(&mut self, _: crate::operations::FileOperation, _: &[crate::operations::SourceTarget]) {}
+ 
+     fn enable_trash(&mut self) -> bool {
+-        true
++        // Android has no desktop trash: the MediaStore bin is not reachable through a file API.
++        !cfg!(target_os = "android")
+     }
+ 
+     fn empty_file(&mut self, _: &Resource) -> Vec<u8> {

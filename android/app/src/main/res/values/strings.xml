@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RSCode</string>
+    <string name="file_picker_title">Select a file</string>
+</resources>

@@ -1,0 +1,13 @@
+diff --git a/native/crates/app/src/main.rs b/native/crates/app/src/main.rs
+index b3b6632..86191d2 100644
+--- a/native/crates/app/src/main.rs
++++ b/native/crates/app/src/main.rs
+@@ -226,7 +226,7 @@ fn main() -> anyhow::Result<()> {
+     // Typed before the capture, as port/tools/ref-screenshot types KEYS into the reference.
+     let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(parse_keystroke).collect::<Result<_, _>>()?;
+     // argvHelper.ts `parseMainProcessArgv`: an invalid `--goto` ends the start.
+-    let parsed = match argv::parse_and_validate(&args[1..]) {
++    let parsed = match argv::parse_and_validate(args.get(1..).unwrap_or_default()) {
+         Ok((parsed, _)) => parsed,
+         Err(error) => anyhow::bail!(error),
+     };

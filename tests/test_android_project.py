@@ -1,0 +1,51 @@
+"""Checks that the Gradle/Java host and the build harness agree."""
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+JAVA = ROOT / "android/app/src/main/java/com/rscode/android"
+APP_GRADLE = ROOT / "android/app/build.gradle"
+MANIFEST = ROOT / "android/app/src/main/AndroidManifest.xml"
+HARNESS = ROOT / "lib/packaging.sh"
+
+
+class AndroidProjectTest(unittest.TestCase):
+    def test_manifest_activity_and_library(self):
+        text = MANIFEST.read_text()
+        self.assertIn("com.rscode.android.GpuiActivity", text)
+        self.assertIn("android.app.lib_name", text)
+        self.assertIn("rscode_android", text)
+
+    def test_jnilibs_path_matches_harness(self):
+        gradle = APP_GRADLE.read_text()
+        harness = HARNESS.read_text()
+        self.assertIn("jniLibs.srcDirs = ['../jniLibs']", gradle)
+        self.assertIn("android/jniLibs", harness)
+
+    def test_java_declares_every_native_method(self):
+        text = (JAVA / "GpuiBridge.java").read_text()
+        declared = set(re.findall(r"public static native void\s+(\w+)\s*\(", text))
+        expected = {
+            "imeCommit", "imeComposition", "imeDelete", "imeAction",
+            "keyEvent", "motionEvent", "fileResult", "clipboardChanged",
+        }
+        self.assertEqual(expected, declared, "Java/Rust JNI contract mismatch")
+
+    def test_java_provides_every_rust_callback(self):
+        text = (JAVA / "GpuiBridge.java").read_text()
+        provided = set(re.findall(r"public static (?:void|String)\s+(\w+)\s*\(", text))
+        expected = {
+            "requestFile", "requestSave", "showIme", "hideIme",
+            "setClipboard", "openUrl", "filesDir", "cacheDir",
+            "nativeLibraryDir", "prepareAppRoot",
+        }
+        self.assertTrue(expected.issubset(provided), expected - provided)
+
+    def test_java_loads_the_library(self):
+        text = (JAVA / "GpuiBridge.java").read_text()
+        self.assertIn('System.loadLibrary("rscode_android")', text)
+
+
+if __name__ == "__main__":
+    unittest.main()

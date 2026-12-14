@@ -1,0 +1,40 @@
+diff --git a/native/crates/app/src/workbench/themes.rs b/native/crates/app/src/workbench/themes.rs
+index 19e489c..2576225 100644
+--- a/native/crates/app/src/workbench/themes.rs
++++ b/native/crates/app/src/workbench/themes.rs
+@@ -57,6 +57,14 @@ pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
+     HostColorScheme { dark, high_contrast: crate::power::high_contrast() }
+ }
+ 
++/// Android: GPUI's backend reports the system appearance; high contrast is
++/// not exposed by the Android platform backend yet.
++#[cfg(target_os = "android")]
++pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
++    let dark = matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
++    HostColorScheme { dark, high_contrast: false }
++}
++
+ pub fn logo_image(look: &str, dark: bool) -> std::sync::Arc<gpui::Image> {
+     std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, crate::app_icon::logo(look, dark).to_vec()))
+ }
+diff --git a/native/crates/app/src/workbench/accessibility.rs b/native/crates/app/src/workbench/accessibility.rs
+index 5155c78..62e486e 100644
+--- a/native/crates/app/src/workbench/accessibility.rs
++++ b/native/crates/app/src/workbench/accessibility.rs
+@@ -557,6 +557,16 @@ pub(crate) fn screen_reader_running() -> bool {
+     crate::power::screen_reader()
+ }
+ 
++/// Android: TalkBack availability is handled by the platform backend's
++/// AccessKit bridge; no desktop-style assistive-app watcher is available.
++#[cfg(target_os = "android")]
++pub(crate) fn screen_reader_running() -> bool {
++    false
++}
++
++#[cfg(target_os = "android")]
++pub(crate) fn watch_assistive_apps(_cx: &mut gpui::App) {}
++
+ #[cfg(target_os = "windows")]
+ pub(crate) fn watch_assistive_apps(_cx: &mut gpui::App) {}
+ 
