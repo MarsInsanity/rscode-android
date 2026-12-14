@@ -18,15 +18,19 @@ Last updated: 2026-12-14.
   system font files load. Screenshots are under `logs/`.
 - Touch input works: tapping "Open File..." launches the Android SAF document
   picker.
-- The extension host launches under bundled Node 24.20.0 and completes its IPC
-  handshake. `@vscode/spdlog` and other desktop native addons are being replaced
-  with JS shims under `android/app/src/main/assets/shims/`.
-- All 29 Python tests pass; `tools/try-build.sh` reports `TRY_BUILD_OK`.
+- The extension host launches under bundled Node 24.20.0, completes its IPC
+  handshake, and activates emmet, git-base, git and github. Desktop-only native
+  addons are replaced with JS shims under `android/app/src/main/assets/shims/`.
+- SAF open works: a document picked from Downloads opened in the editor with
+  its contents. Typing through the Android soft keyboard inserted text, and
+  File > Save wrote the edit back to the document URI on device storage.
+- All 34 Python tests pass; a clean rebuild from patches to APK succeeds.
 
 ## Known gaps
 
-- First launch extracts about 1.1 GB of staged archives; the extension host can
-  start before extraction finishes. Only themes and codicons are synchronous.
+- First launch extracts about 1.1 GB of staged archives and can take minutes;
+  the extension host can start before extraction finishes. Only themes and
+  codicons are synchronous.
 - Built-in extensions were compiled on this machine; the CI workflow still
   needs a full dependency-install and compile step.
 - SAF opened files now register for write-back, but the write-back is a polling

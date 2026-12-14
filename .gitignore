@@ -24,6 +24,7 @@
 /android/app/src/main/assets/*.zip
 
 # Local build state
+/logs/
 .artcraft-build.lock
 *.pyc
 __pycache__/
