@@ -24,6 +24,7 @@ Last updated: 2026-12-14.
 - SAF open works: a document picked from Downloads opened in the editor with
   its contents. Typing through the Android soft keyboard inserted text, and
   File > Save wrote the edit back to the document URI on device storage.
+- A hardware mouse click opened the File menu, so mouse input reaches GPUI.
 - All 34 Python tests pass; a clean rebuild from patches to APK succeeds.
 
 ## Known gaps
