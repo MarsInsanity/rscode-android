@@ -38,7 +38,7 @@ class AndroidProjectTest(unittest.TestCase):
         expected = {
             "requestFile", "requestSave", "showIme", "hideIme",
             "setClipboard", "openUrl", "filesDir", "cacheDir",
-            "nativeLibraryDir", "prepareAppRoot",
+            "nativeLibraryDir", "prepareAppRoot", "httpFetch", "systemLocale",
         }
         self.assertTrue(expected.issubset(provided), expected - provided)
 

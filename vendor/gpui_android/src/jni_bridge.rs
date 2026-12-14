@@ -280,6 +280,12 @@ impl JniBridge {
 
     // ---- startup paths and IME ------------------------------------------
 
+    /// The Java host's BCP 47 system locale, or `None` when the host predates it.
+    pub(crate) fn system_locale(&self) -> Option<String> {
+        self.static_string("systemLocale")
+            .filter(|locale| !locale.is_empty())
+    }
+
     fn static_string(&self, method: &str) -> Option<String> {
         let mut guard = self.vm.attach_current_thread().ok()?;
         let env = &mut *guard;
@@ -349,23 +355,21 @@ impl JniBridge {
     }
 
     fn try_set_keep_screen_on(&self, on: bool) -> anyhow::Result<()> {
-        const FLAG_KEEP_SCREEN_ON: i32 = 0x0000_0080;
         let mut guard = self.vm.attach_current_thread()?;
         let env = &mut *guard;
-        let result = (|| -> anyhow::Result<()> {
-            let activity = self.activity(env);
-            let window = env
-                .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?
-                .l()?;
-            if window.is_null() {
-                bail!("activity has no window yet");
-            }
-            let method = if on { "addFlags" } else { "clearFlags" };
-            env.call_method(&window, method, "(I)V", &[JValue::Int(FLAG_KEEP_SCREEN_ON)])?;
-            Ok(())
-        })();
+        let class = self.class(env)?;
+        // Window flags must be changed on the Android UI thread. The Java
+        // helper posts there; calling Window directly from this (native) thread
+        // would race the Activity and can throw CalledFromWrongThreadException.
+        let result = env.call_static_method(
+            &class,
+            "setKeepScreenOn",
+            "(Z)V",
+            &[JValue::Bool(on.into())],
+        );
         clear_exception(env);
-        result
+        result?;
+        Ok(())
     }
 
     /// Finishes the activity, for the platform's back/quit fallback.
@@ -374,8 +378,9 @@ impl JniBridge {
             return;
         };
         let env = &mut *guard;
-        let activity = self.activity(env);
-        let _ = env.call_method(&activity, "finish", "()V", &[]);
+        if let Ok(class) = self.class(env) {
+            let _ = env.call_static_method(&class, "finishActivity", "()V", &[]);
+        }
         clear_exception(env);
     }
 }

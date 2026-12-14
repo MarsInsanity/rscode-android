@@ -10,8 +10,11 @@ class Logger {
   critical() {}
   flush() {}
   dispose() {}
+  trace() {}
   setLevel() {}
   setFlushOn() {}
+  setPattern() {}
+  clearFormatters() {}
 }
 exports.version = '0.0.0-android';
 exports.Logger = Logger;

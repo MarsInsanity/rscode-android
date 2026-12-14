@@ -62,6 +62,8 @@ USAGE
 source "$ROOT/lib/toolchain.sh"
 # shellcheck source=source.sh
 source "$ROOT/lib/source.sh"
+# shellcheck source=upstream.sh
+source "$ROOT/lib/upstream.sh"
 # shellcheck source=patches.sh
 source "$ROOT/lib/patches.sh"
 # shellcheck source=packaging.sh
@@ -110,7 +112,10 @@ checkout_source
 say 3 "Patches and vendored crates"
 apply_patches_and_vendor
 
-say 4 "Build and package"
+say 4 "Prepare upstream checkout"
+prepare_upstream
+
+say 5 "Build and package"
 build_exthost
 build_native_library
 stage_android_runtime

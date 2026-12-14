@@ -6,6 +6,9 @@
 /.cache/
 /target/
 /out-exthost/
+/.agents/
+/android/.gradle/
+/android/app/build/
 /node_modules/
 *.apk
 *.aab

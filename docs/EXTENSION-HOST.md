@@ -127,13 +127,61 @@ libraries beside it. That swap needs its own device testing.
 
 ## Build-time flow
 
-Run in WSL (Linux) before Gradle packaging, after the exthost build:
+Run in WSL (Linux) before Gradle packaging:
 
 ```sh
-bash tools/fetch-node-android.sh    # download + verify + build launcher
-bash tools/stage-runtime.sh         # copy into jniLibs/ and assets/
-bash build.sh                       # (once the harness calls the two above)
+bash tools/prepare-upstream.sh    # pnpm deps + built-in extensions
+bash tools/fetch-node-android.sh  # download + verify + build launcher
+bash tools/stage-runtime.sh       # copy into jniLibs/ and assets/
+bash build.sh                    # build.sh runs all three itself
 ```
+
+`build.sh` / `build-debug.sh` run `tools/prepare-upstream.sh` as step 4
+(`lib/upstream.sh`), before the exthost bundle, `tools/fetch-node-android.sh`
+and `tools/stage-runtime.sh` (from `lib/packaging.sh`). `-skip-exthost` skips
+all of them.
+
+### Preparing the VS Code checkout (pnpm + built-in extensions)
+
+The upstream VS Code checkout is a pnpm workspace. Two installs are needed
+before anything reads it:
+
+1. In `source/rscode/upstream`, `pnpm install --ignore-scripts
+   --config.node-linker=hoisted --config.symlink=false`. Hoisted, real
+   directories because the exthost's `node_modules` is a symlink to this
+   tree and `stage-runtime.sh` zips it: a pnpm symlink farm would dangle
+   after extraction on the device. `--ignore-scripts` because the Android
+   host only needs the packages' JS, not their native builds.
+2. In `source/rscode/upstream/build`, plain `pnpm install`: gulp and its
+   plugins are a separate workspace with their own lockfile.
+
+Then the built-in extensions are compiled one gulp task at a time
+(`pnpm run gulp compile-extension:<name>`). The core list, mirrored in
+`tools/prepare-upstream.sh`, is what the app needs to open files, source
+control, debug, notebooks and language features:
+
+| Area | Extensions |
+|---|---|
+| SCM | `git`, `git-base`, `github`, `github-authentication` |
+| Editing | `configuration-editing`, `extension-editing`, `emmet`, `merge-conflict`, `references-view`, `search-result`, `terminal-suggest` |
+| Debug | `debug-auto-launch` |
+| Notebooks | `ipynb`, `notebook-renderers` |
+| Language features | `css-`, `html-`, `json-language-features` (client and server each), `markdown-language-features` |
+| Package managers | `npm` |
+
+Compilation is best-effort per extension: a failed task (typically GitHub
+rate limiting while a postinstall fetches from GitHub) is logged and the
+loop continues. The script still fails at the end if any core output is
+missing, so a partial tree is never silently staged. `GITHUB_TOKEN` in the
+environment raises GitHub's rate limit. `--force` recompiles, `--skip-deps`
+/ `--skip-extensions` narrow the run, `--compile-client` additionally runs
+`pnpm run compile-client` (best-effort; the Android app bundles the exthost
+from `src/` with Bun and does not use upstream's `out/`), and `--dry-run`
+prints everything without changing anything.
+
+Idempotent: `pnpm install` is skipped when both `node_modules` trees exist
+and the lockfile hashes match `build/upstream/deps.stamp`; an extension is
+skipped when its compiled `out/` already has files.
 
 `tools/fetch-node-android.sh`:
 
@@ -146,7 +194,8 @@ bash build.sh                       # (once the harness calls the two above)
    are rejected). Nothing from the zip is executed or evaluated.
 4. Compiles the launcher (source above) into
    `.cache/node-android/24.20.0-0/libnode_bin.so`, and copies
-   `libc++_shared.so` from the NDK sysroot.
+   `libc++_shared.so` from the pinned NDK's sysroot
+   (`RSCODE_NDK_VERSION`, default `27.2.12479018`).
 5. Leaves `.cache/node-android/24.20.0-0/` containing `libnode.so`,
    `libnode_bin.so`, `libc++_shared.so`, `include/`, `src/` (the
    generated launcher source) and `SHA256SUMS.txt`.
@@ -195,9 +244,11 @@ are cleared and recopied; it never touches `librscode_android.so`):
 | `.cache/node-android/24.20.0-0/libnode.so` | `android/jniLibs/arm64-v8a/libnode.so` |
 | `.cache/node-android/24.20.0-0/libnode_bin.so` | `android/jniLibs/arm64-v8a/libnode_bin.so` |
 | `.cache/node-android/24.20.0-0/libc++_shared.so` | `android/jniLibs/arm64-v8a/libc++_shared.so` |
-| `<exthost>/` minus its `node_modules` symlink | `android/app/src/main/assets/out-exthost/` |
-| `<exthost>/node_modules` (symlink dereferenced) | `android/app/src/main/assets/node_modules/` |
-| `<vscode>/extensions/` | `android/app/src/main/assets/extensions/` |
+| `<exthost>/` minus its `node_modules` symlink | `android/app/src/main/assets/exthost.zip` (expanded on device) |
+| `<exthost>/node_modules` (symlink dereferenced), with the Java shims at their entry points | `android/app/src/main/assets/node_modules.zip` |
+| `<vscode>/extensions/` | `android/app/src/main/assets/extensions.zip` |
+| `<vscode>/extensions/theme-*` | `android/app/src/main/assets/themes.zip` |
+| `<vscode>/node_modules/@vscode/codicons` | `android/app/src/main/assets/codicons.zip` |
 | `<vscode>/product.json`, `package.json` | `android/app/src/main/assets/` |
 
 `<exthost>` is `$RSCODE_EXTHOST_DIR`, else repo-root `out-exthost/`
@@ -211,9 +262,15 @@ lookup walks parent directories from `out-exthost/`, and VS Code's
 `nodeModulesPath` looks beside the `out/` folder — both land on
 `app-root/node_modules/`. Copying it twice would double the largest
 tree in the APK. The exthost's own `node_modules` is a symlink to
-the VS Code tree's; `stage-runtime.sh` dereferences it once
-(`cp -rL`) and excludes it from the `out-exthost/` copy (via tar),
+the VS Code tree's; `stage-runtime.sh` follows it once while zipping
+`node_modules.zip` and excludes it from `exthost.zip` (`zip -x`),
 so the APK never contains a symlink.
+
+`node_modules.zip` also carries the Java host's shims at their
+final paths (`@vscode/spdlog/index.js`, `node-pty/lib/index.js`, …,
+the list mirrors `GpuiBridge.extractAppAssets`): extraction installs
+a usable tree in one pass instead of overwriting entry points only
+after the whole unzip.
 
 Options: `--skip-node`, `--skip-assets`, `--dry-run`, `-h`.
 Environment: `RSCODE_NODE_CACHE`, `RSCODE_NODE_VERSION`,
@@ -225,7 +282,16 @@ then cannot resolve its packages — for size experiments only).
 Note on `libc++_shared.so`: cargo-ndk may also place a copy in
 `jniLibs`. The stage script warns when an existing copy differs and
 overwrites it with the one the launcher was linked against (same
-NDK normally makes them identical).
+NDK normally makes them identical). `fetch-node-android.sh` takes its
+copy from NDK `RSCODE_NDK_VERSION` (default `27.2.12479018`; an
+explicit `ANDROID_NDK_HOME` wins so the library matches the clang++
+that linked the launcher) and checks the chosen file exports the C++
+stream symbols. It no longer keeps whatever copy is already cached:
+a stale `libc++_shared.so` from an older NDK is replaced, and the
+source is recorded in `.cache/node-android/<version>/libc++_shared.source`
+(stage-runtime warns if that names a different NDK). A stale 6.7 MB
+NDK 25 copy, for example, lacks `std::basic_ostringstream` definitions
+and breaks the extension host at load time; NDK 27's is ~1.8 MB.
 
 ## Runtime flow (device)
 
@@ -302,16 +368,16 @@ is `$ORIGIN`, so the linker finds `libnode.so` and
 Build-time staging alone does not launch anything. Remaining work,
 in order:
 
-1. **Harness hookup.** `lib/packaging.sh`: after `build_exthost`
-   and `build_native_library`, before `package_apk`, run
-   `bash tools/fetch-node-android.sh && bash tools/stage-runtime.sh`
-   (respecting `-skip-exthost`: with exthost skipped, run stage
-   with `--skip-assets` or skip both). Add `-dry-run` passthrough.
-2. **`.gitignore`.** `jniLibs` outputs are already ignored via
-   `*.so`, but staged assets are not: ignore
-   `android/app/src/main/assets/out-exthost/`,
-   `.../node_modules/`, `.../extensions/`, `.../product.json`,
-   `.../package.json`. (`.cache/` is already ignored.)
+1. **Harness hookup.** Done: `lib/upstream.sh` prepares the VS Code
+   checkout (pnpm deps + core extensions) as step 4, and
+   `lib/packaging.sh` runs `bash tools/fetch-node-android.sh &&
+   bash tools/stage-runtime.sh` after `build_exthost` /
+   `build_native_library`, before `package_apk` (all skipped with
+   `-skip-exthost`). `-dry-run` prints each nested command.
+2. **`.gitignore`.** Done: `jniLibs` outputs are ignored via `*.so`,
+   and the staged assets (`out-exthost/`, `node_modules/`,
+   `extensions/`, `product.json`, `package.json`, `*.zip`) are
+   ignored explicitly (`.cache/` already was).
 3. **Rust: pick Node on Android.** In `main.rs` (`run()`), the
    runtime comes from `--node` in `std::env::args()` — which never
    contains it in an app process. On Android, force
@@ -373,6 +439,22 @@ Done while writing this (host-side only):
   -s tests -v` green, including `tests/test_node_runtime.py`
   (argument parsing, dry-runs, manual drop-in, staging into a temp
   tree — no network, no real `android/` tree touched).
+- Harness update (2026-12-14): `bash -n` on `build.sh`,
+  `build-debug.sh`, `lib/*.sh` and `tools/*.sh`; `python3 -m unittest
+  discover -s tests -v` green (34 tests, including the stale-libc++
+  refresh, the shim zip and the Java/stage shim-list comparison);
+  `bash build.sh -dry-run` and `bash build-debug.sh -dry-run` exit 0
+  and print `bash tools/prepare-upstream.sh` as step 4;
+  `prepare-upstream.sh --skip-deps` finds all 22 core compile outputs
+  in the local checkout.
+- `libc++_shared.so`: the stale 6.7 MB cached copy was deleted and
+  regenerated by `fetch-node-android.sh`; the new file is 1,794,776
+  bytes and byte-identical (SHA256 `f9992c4b…`) to NDK
+  27.2.12479018's sysroot copy, with 6 `basic_ostringstream`
+  definitions under `nm -D`. `stage-runtime.sh --skip-assets` staged
+  it without a version warning.
+- `GpuiBridge.java`'s shim list and `NODE_MODULE_SHIMS` in
+  `stage-runtime.sh` are compared by a test (8 entries).
 
 Not verified — do not claim otherwise:
 
@@ -385,5 +467,7 @@ Not verified — do not claim otherwise:
   `VSCODE_EXTHOST_IPC_HOOK`) has happened on device; Node 24.20.0
   from this build may still diverge from Bun/Node-desktop
   behaviour the bundle was tested with.
-- Asset extraction, env wiring and the Rust patches above do not
-  exist yet.
+- The regenerated `libc++_shared.so`, the recompiled built-in
+  extensions and the shim-baked `node_modules.zip` from this
+  harness change have not been exercised on a device; earlier
+  device runs are recorded in `STATUS.md`.

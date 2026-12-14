@@ -11,6 +11,9 @@
 # PIE launcher (main() -> node::Start()) against libnode.so with the
 # NDK clang++. The launcher is staged as libnode_bin.so; its RUNPATH
 # is $ORIGIN so the Android linker finds libnode.so beside it.
+# libc++_shared.so is taken from the pinned NDK ($NDK_VERSION) and
+# refreshed whenever the cached copy differs: an old copy from another
+# NDK or another Node build misses C++ symbols libnode.so needs.
 #
 # Nothing downloaded is executed or evaluated: the zip is only read
 # (python3 zipfile, names checked), checksummed, and linked against.
@@ -37,6 +40,10 @@ NODE_ZIP_NAME="nodejs-mobile-android-${NODE_MOBILE_VERSION}.zip"
 NODE_ZIP_URL="${RSCODE_NODE_ZIP_URL:-https://github.com/digidem/nodejs-mobile/releases/download/v${NODE_MOBILE_VERSION}/${NODE_ZIP_NAME}}"
 NODE_ZIP_SHA256="${RSCODE_NODE_ZIP_SHA256:-f5ffbaf4f2679fa9180b0758c637c2f8fc8828300f95129badf213a028fb37bb}"
 NODE_API="${RSCODE_NODE_API:-26}"
+# libc++_shared.so must come from the same NDK generation the launcher is
+# linked with; other copies (an older NDK's, or one bundled with another
+# Node build) miss C++ symbols libnode.so needs at runtime.
+NDK_VERSION="${RSCODE_NDK_VERSION:-27.2.12479018}"
 
 CACHE_DIR="${RSCODE_NODE_CACHE:-$ROOT/.cache/node-android}"
 VERSION_DIR="$CACHE_DIR/$NODE_MOBILE_VERSION"
@@ -78,6 +85,7 @@ Environment:
   RSCODE_NODE_CACHE     Cache dir (default: <repo>/.cache/node-android)
   RSCODE_NODE_VERSION   Mobile build version (default: $NODE_MOBILE_VERSION)
   RSCODE_NODE_API       Android API for the launcher (default: 26)
+  RSCODE_NDK_VERSION    NDK for libc++_shared.so (default: $NDK_VERSION)
   RSCODE_NODE_CXX       NDK clang++ to compile the launcher with
   ANDROID_NDK_HOME, ANDROID_HOME, ANDROID_SDK_ROOT
                         Searched for the NDK clang++ and libc++_shared.so
@@ -114,21 +122,30 @@ sha256_of() {
     fi
 }
 
-# Every plausible NDK root, in preference order. Only used to locate
-# clang++ (must be executable on this host) and libc++_shared.so.
+# Every plausible NDK root. An explicitly set ANDROID_NDK_HOME/ROOT comes
+# first (it names one exact NDK, used for both clang++ and libc++), then
+# the pinned version under any SDK, then every other NDK.
 ndk_roots() {
-    local roots=() d
-    [[ -n "${ANDROID_NDK_HOME:-}" ]] && roots+=("$ANDROID_NDK_HOME")
-    if [[ -n "${ANDROID_HOME:-}" ]]; then
-        for d in "$ANDROID_HOME"/ndk/*; do [[ -d "$d" ]] && roots+=("$d"); done
-    fi
-    if [[ -n "${ANDROID_SDK_ROOT:-}" ]]; then
-        for d in "$ANDROID_SDK_ROOT"/ndk/*; do [[ -d "$d" ]] && roots+=("$d"); done
-    fi
-    for d in "$HOME"/Android/Sdk/ndk/* /opt/android-sdk/ndk/*; do
-        [[ -d "$d" ]] && roots+=("$d")
+    local explicit=() pinned=() rest=() others=() d d2
+    [[ -n "${ANDROID_NDK_HOME:-}" ]] && explicit+=("$ANDROID_NDK_HOME")
+    [[ -n "${ANDROID_NDK_ROOT:-}" ]] && explicit+=("$ANDROID_NDK_ROOT")
+    for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Android/Sdk" "$HOME/Android/sdk" /opt/android-sdk "$ROOT/android-sdk"; do
+        [[ -n "$d" ]] || continue
+        for d2 in "$d"/ndk/*; do
+            [[ -d "$d2" ]] && rest+=("$d2")
+        done
     done
-    printf '%s\n' "${roots[@]}"
+    for d in "$HOME"/Android/Sdk/ndk/* /opt/android-sdk/ndk/*; do
+        [[ -d "$d" ]] && rest+=("$d")
+    done
+    for d in "${rest[@]+"${rest[@]}"}"; do
+        case "$d" in
+            */"$NDK_VERSION") pinned+=("$d") ;;
+            *) others+=("$d") ;;
+        esac
+    done
+    printf '%s\n' "${explicit[@]+"${explicit[@]}"}" "${pinned[@]+"${pinned[@]}"}" "${others[@]+"${others[@]}"}" \
+        | awk 'NF && !seen[$0]++'
 }
 
 find_clangxx() {
@@ -158,16 +175,40 @@ find_clangxx() {
     return 1
 }
 
+# libcxx_defines_streams <libc++_shared.so> [prebuilt-dir]
+# True when the file exports the standard C++ stream symbols. A copy from
+# a much older or foreign NDK can load fine yet lack them (the exthost then
+# dies on the first std::ostringstream). Non-ELF files and hosts without a
+# symbol tool are accepted: the NDK version stamp is the other guard.
+libcxx_defines_streams() {
+    local file="$1" prebuilt="${2:-}" tool output=""
+    [[ -f "$file" ]] || return 1
+    [[ "$(head -c 4 -- "$file" 2>/dev/null)" == $'\x7fELF' ]] || return 0
+    for tool in ${prebuilt:+"$prebuilt/bin/llvm-nm"} nm llvm-nm readelf; do
+        command -v "$tool" >/dev/null 2>&1 || continue
+        case "$(basename -- "$tool")" in
+            readelf) output="$("$tool" -sW "$file" 2>/dev/null || true)" ;;
+            *) output="$("$tool" -D --defined-only "$file" 2>/dev/null || "$tool" -D "$file" 2>/dev/null || true)" ;;
+        esac
+        [[ -n "$output" ]] || continue
+        grep -q 'basic_ostringstream' <<<"$output"
+        return
+    done
+    return 0
+}
+
 find_libcxx_shared() {
     local root prebuilt candidate
     while IFS= read -r root; do
         [[ -n "$root" ]] || continue
         for prebuilt in "$root"/toolchains/llvm/prebuilt/*; do
             candidate="$prebuilt/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
-            if [[ -f "$candidate" ]]; then
+            [[ -f "$candidate" ]] || continue
+            if libcxx_defines_streams "$candidate" "$prebuilt"; then
                 printf '%s' "$candidate"
                 return 0
             fi
+            echo "WARNING: ignoring $candidate: no C++ stream symbols (not a usable libc++_shared.so)" >&2
         done
     done < <(ndk_roots)
     return 1
@@ -214,23 +255,36 @@ stage_libcxx() {
     # An explicit manual drop-in always wins over a cached copy: the
     # owner put that exact file there on purpose.
     if [[ "$MANUAL" == "true" && -f "$MANUAL_DIR/libc++_shared.so" ]]; then
-        cp -f -- "$MANUAL_DIR/libc++_shared.so" "$dest"
+        if [[ ! -f "$dest" ]] || ! cmp -s -- "$MANUAL_DIR/libc++_shared.so" "$dest"; then
+            cp -f -- "$MANUAL_DIR/libc++_shared.so" "$dest"
+        fi
+        printf '%s\n' "manual:$MANUAL_DIR/libc++_shared.so" > "$VERSION_DIR/libc++_shared.source"
         return 0
     fi
-    if [[ -f "$dest" && "$FORCE" != "true" ]]; then
-        return 0
-    fi
+    # No blind early return on an existing copy: a stale libc++_shared.so
+    # from another NDK (or another Node build) is exactly what breaks the
+    # runtime later. Compare and replace.
     local found=""
     found="$(find_libcxx_shared || true)"
-    if [[ -n "$found" ]]; then
-        cp -f -- "$found" "$dest"
+    [[ -n "$found" ]] \
+        || fail "libc++_shared.so not found. Install NDK $NDK_VERSION (sdkmanager \"ndk;$NDK_VERSION\"), set ANDROID_NDK_HOME, or copy the aarch64 one into $MANUAL_DIR/ and run with --manual."
+    case "$found" in
+        */"$NDK_VERSION"/*) ;;
+        *) say "  WARNING: libc++_shared.so comes from an NDK other than $NDK_VERSION: $found"
+           say "           Install the pinned NDK (sdkmanager \"ndk;$NDK_VERSION\") if the runtime fails to load C++ symbols." ;;
+    esac
+    if [[ -f "$dest" ]] && cmp -s -- "$found" "$dest"; then
+        say "  libc++_shared.so already matches $found"
     else
-        fail "libc++_shared.so not found. Copy the aarch64 one from an NDK sysroot (toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/) into $MANUAL_DIR/ and run with --manual, or set ANDROID_NDK_HOME."
+        [[ -f "$dest" ]] && say "  replacing existing libc++_shared.so with $found"
+        cp -f -- "$found" "$dest"
     fi
+    printf '%s\n' "$found" > "$VERSION_DIR/libc++_shared.source"
 }
 
 finish() {
     [[ -s "$VERSION_DIR/libnode.so" ]] || fail "libnode.so missing or empty in $VERSION_DIR"
+    [[ -s "$VERSION_DIR/libc++_shared.so" ]] || fail "libc++_shared.so missing or empty in $VERSION_DIR (NDK $NDK_VERSION)"
     if [[ "$NO_LAUNCHER" != "true" && ! -f "$VERSION_DIR/libnode_bin.so" ]]; then
         fail "libnode_bin.so missing in $VERSION_DIR (build it with a clang++ as above, or drop a prebuilt one into $MANUAL_DIR/)"
     fi
@@ -256,6 +310,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
         say "  sha256:   $NODE_ZIP_SHA256"
         say "  zip:      $CACHE_DIR/downloads/$NODE_ZIP_NAME"
         say "  version:  $VERSION_DIR (API $NODE_API launcher)"
+        say "  libc++:   NDK $NDK_VERSION (RSCODE_NDK_VERSION) libc++_shared.so"
         say "  compile:  aarch64-linux-android${NODE_API}-clang++ -std=c++20 -fPIE -pie -Wl,-rpath,\$ORIGIN -Wl,-z,max-page-size=16384 -lnode -> libnode_bin.so"
     fi
     exit 0

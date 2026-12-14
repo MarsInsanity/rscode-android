@@ -41,7 +41,8 @@ def run_script(workspace, script, *args, extra_env=None):
     for key in ("RSCODE_NODE_CACHE", "RSCODE_NODE_VERSION", "RSCODE_NODE_API",
                 "RSCODE_NODE_CXX", "RSCODE_NODE_SRC_DIR", "RSCODE_JNI_LIBS_DIR",
                 "RSCODE_ASSETS_DIR", "RSCODE_EXTHOST_DIR", "RSCODE_VSCODE_SRC_DIR",
-                "RSCODE_STAGE_NODE_MODULES", "ANDROID_NDK_HOME", "ANDROID_HOME",
+                "RSCODE_STAGE_NODE_MODULES", "RSCODE_NDK_VERSION",
+                "ANDROID_NDK_HOME", "ANDROID_HOME",
                 "ANDROID_SDK_ROOT"):
         env.pop(key, None)
     if extra_env:
@@ -154,6 +155,11 @@ class NodeRuntimeTest(unittest.TestCase):
         self.assertIn("-Wl,-rpath,$ORIGIN", fetch)
         self.assertIn("max-page-size=16384", fetch)
         self.assertIn("libnode_bin.so", fetch)
+        # libc++_shared.so is pinned to one NDK, never whichever copy exists.
+        self.assertIn("RSCODE_NDK_VERSION", fetch)
+        self.assertIn("27.2.12479018", fetch)
+        self.assertIn("libc++_shared.source", fetch)
+        self.assertIn("basic_ostringstream", fetch)
 
     def test_docs_cover_env_and_alternatives(self):
         doc = DOC.read_text(encoding="utf-8")
@@ -201,6 +207,58 @@ class NodeRuntimeTest(unittest.TestCase):
             self.assertEqual((version_dir / name).read_text(),
                              f"manual-{name}\n")
         self.assertTrue((version_dir / "SHA256SUMS.txt").is_file())
+
+    def test_fetch_replaces_stale_libcxx_with_pinned_ndk(self):
+        # No explicit manual libc++: the NDK wins.
+        (self.ws / ".cache/node-android/manual/libc++_shared.so").unlink()
+        prebuilt = "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android"
+        write_file(self.ws / "sdk/ndk/25.0.0" / prebuilt / "libc++_shared.so",
+                   "ndk25-libc++\n")
+        write_file(self.ws / "sdk/ndk/27.2.12479018" / prebuilt / "libc++_shared.so",
+                   "ndk27-libc++\n")
+        rc, out = self.run_fetch("--manual", extra_env={"ANDROID_HOME": "sdk"})
+        self.assertEqual(rc, 0, out)
+        version_dir = self.ws / f".cache/node-android/{PINNED_VERSION}"
+        # The stale cached copy (from setUp) is replaced by NDK 27's, not
+        # kept and not replaced by the alphabetically earlier NDK 25.
+        self.assertEqual((version_dir / "libc++_shared.so").read_text(),
+                         "ndk27-libc++\n")
+        self.assertIn("27.2.12479018", (version_dir / "libc++_shared.source").read_text())
+
+    def test_stage_bakes_java_shims_into_node_modules_zip(self):
+        import zipfile
+        # The real native entry points, as pnpm installs them.
+        write_file(self.ws / "out-exthost/node_modules/@vscode/spdlog/index.js",
+                   "require('./spdlog.node')\n")
+        write_file(self.ws / "out-exthost/node_modules/keytar/index.js",
+                   "require('./keytar.node')\n")
+        # The Java host's shims (GpuiBridge.extractAppAssets).
+        write_file(self.ws / "android/app/src/main/assets/spdlog-shim.js",
+                   "// shim spdlog\n")
+        write_file(self.ws / "android/app/src/main/assets/shims/keytar.js",
+                   "// shim keytar\n")
+        rc, out = self.run_stage()
+        self.assertEqual(rc, 0, out)
+        with zipfile.ZipFile(self.ws / "android/app/src/main/assets/node_modules.zip") as zf:
+            self.assertEqual(zf.read("@vscode/spdlog/index.js").replace(b"\r\n", b"\n"),
+                             b"// shim spdlog\n")
+            self.assertEqual(zf.read("keytar/index.js").replace(b"\r\n", b"\n"),
+                             b"// shim keytar\n")
+
+    def test_shim_list_matches_java_host(self):
+        java = (ROOT / "android/app/src/main/java/com/rscode/android/GpuiBridge.java") \
+            .read_text(encoding="utf-8")
+        java_block = java.split("String[][] shims = {", 1)[1].split("};", 1)[0]
+        java_pairs = {
+            (asset, target[len("node_modules/"):])
+            for asset, target in re.findall(r'\{"([^"]+)", "([^"]+)"\}', java_block)
+        }
+        stage = (ROOT / "tools/stage-runtime.sh").read_text(encoding="utf-8")
+        stage_block = stage.split("NODE_MODULE_SHIMS=(", 1)[1].split(")", 1)[0]
+        stage_pairs = set(re.findall(r'"([^":]+):([^"]+)"', stage_block))
+        self.assertTrue(java_pairs, "no shims parsed from GpuiBridge.java")
+        self.assertEqual(java_pairs, stage_pairs,
+                         "the shim list in stage-runtime.sh drifted from GpuiBridge.java")
 
     # -- stage-runtime.sh ----------------------------------------------------
 

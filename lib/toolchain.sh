@@ -66,6 +66,17 @@ init_toolchain() {
     if [[ -x "$HOME/.bun/bin/bun" ]]; then
         export PATH="$HOME/.bun/bin:$PATH"
     fi
+    # Node (with corepack) and pnpm's standalone install; same reason.
+    if [[ -x /opt/node/bin/node ]]; then
+        export PATH="/opt/node/bin:$PATH"
+    fi
+    if [[ -x "$HOME/.local/share/pnpm/pnpm" ]]; then
+        export PATH="$HOME/.local/share/pnpm:$PATH"
+    fi
+    # zig ships as a plain directory here (CI adds it to GITHUB_PATH).
+    if [[ -d /opt/zig ]]; then
+        export PATH="/opt/zig:$PATH"
+    fi
 
     require_cmd git "Install git (WSL: sudo apt install git)."
     require_cmd python3 "Install Python 3 (WSL: sudo apt install python3)."
@@ -144,10 +155,14 @@ init_toolchain() {
     fi
 
     # Bun only builds the extension host, so it is required unless skipped.
+    # Node + pnpm (and pnpm dependencies) are only needed to prepare the
+    # VS Code checkout for that same build.
     if [[ "${SKIP_EXTHOST:-false}" != "true" ]]; then
+        require_cmd node "Install Node.js 24 (https://nodejs.org) or pass -skip-exthost."
+        require_cmd pnpm "Enable pnpm (corepack enable) or install it: https://pnpm.io"
         require_cmd bun "Install Bun (https://bun.sh) or pass -skip-exthost."
     else
-        echo "  ok: -skip-exthost set; bun not required"
+        echo "  ok: -skip-exthost set; node, pnpm and bun not required"
     fi
 
     # Best-effort API-level hints for cargo-ndk (ignored if unsupported).

@@ -53,6 +53,14 @@ public final class GpuiBridge {
     private static final java.util.Map<String, Long> SAVE_STAMPS =
             new java.util.HashMap<>();
     private static boolean saveSyncRunning = false;
+    // File I/O must not run on the UI thread: large documents would trigger ANRs.
+    private static final android.os.HandlerThread SAVE_THREAD =
+            new android.os.HandlerThread("rscode-save");
+    private static final Handler SAVE_HANDLER;
+    static {
+        SAVE_THREAD.start();
+        SAVE_HANDLER = new Handler(SAVE_THREAD.getLooper());
+    }
     private static final Runnable SAVE_SYNC = new Runnable() {
         @Override
         public void run() {
@@ -77,7 +85,7 @@ public final class GpuiBridge {
                     }
                 }
             }
-            UI.postDelayed(this, 1000);
+            SAVE_HANDLER.postDelayed(this, 1000);
         }
     };
 
@@ -87,9 +95,104 @@ public final class GpuiBridge {
             SAVE_TARGETS.put(path, uri);
             if (!saveSyncRunning) {
                 saveSyncRunning = true;
-                UI.post(SAVE_SYNC);
+                SAVE_HANDLER.post(SAVE_SYNC);
             }
         }
+    }
+
+    /** Called from the native thread; window flags may only change on UI. */
+    public static void setKeepScreenOn(boolean on) {
+        UI.post(() -> {
+            Activity a = activity.get();
+            if (a != null && a.getWindow() != null) {
+                if (on) a.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else a.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
+    }
+
+    /** Called from the native thread; finishing an Activity must happen on UI. */
+    public static void finishActivity() {
+        UI.post(() -> {
+            Activity a = activity.get();
+            if (a != null) a.finish();
+        });
+    }
+
+    /**
+     * Synchronous HTTP fetch for native code. Runs on the calling (native)
+     * thread, never the UI thread. HttpURLConnection applies the system proxy
+     * and trust store. Returns {"status":N,"body":"<base64>"} or null.
+     */
+    public static String httpFetch(String url, String method, String headersJson,
+                                   byte[] body, long timeoutMs) {
+        try {
+            java.util.List<String[]> headers = new java.util.ArrayList<>();
+            org.json.JSONArray array = new org.json.JSONArray(headersJson);
+            for (int i = 0; i < array.length(); i++) {
+                org.json.JSONArray pair = array.getJSONArray(i);
+                headers.add(new String[]{pair.getString(0), pair.getString(1)});
+            }
+            java.net.URL current = new java.net.URL(url);
+            String currentMethod = method;
+            byte[] currentBody = body;
+            for (int redirects = 0; ; redirects++) {
+                java.net.HttpURLConnection connection =
+                        (java.net.HttpURLConnection) current.openConnection();
+                int timeout = (int) Math.min(Math.max(timeoutMs, 1), Integer.MAX_VALUE);
+                connection.setConnectTimeout(timeout);
+                connection.setReadTimeout(timeout);
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestMethod(currentMethod);
+                for (String[] header : headers) connection.setRequestProperty(header[0], header[1]);
+                if (currentBody != null && currentBody.length > 0) {
+                    connection.setDoOutput(true);
+                    connection.setFixedLengthStreamingMode(currentBody.length);
+                    try (java.io.OutputStream out = connection.getOutputStream()) {
+                        out.write(currentBody);
+                    }
+                }
+                int status = connection.getResponseCode();
+                if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+                        && redirects < 10) {
+                    String location = connection.getHeaderField("Location");
+                    connection.disconnect();
+                    if (location == null) return null;
+                    java.net.URL next = new java.net.URL(current, location);
+                    if ("https".equals(current.getProtocol()) && !"https".equals(next.getProtocol())) {
+                        return null;
+                    }
+                    current = next;
+                    if (status == 303) {
+                        currentMethod = "GET";
+                        currentBody = new byte[0];
+                    }
+                    continue;
+                }
+                java.io.InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                if (in != null) {
+                    byte[] chunk = new byte[16384];
+                    int n;
+                    while ((n = in.read(chunk)) > 0) buffer.write(chunk, 0, n);
+                    in.close();
+                }
+                connection.disconnect();
+                org.json.JSONObject envelope = new org.json.JSONObject();
+                envelope.put("status", status);
+                envelope.put("body", android.util.Base64.encodeToString(
+                        buffer.toByteArray(), android.util.Base64.NO_WRAP));
+                return envelope.toString();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "httpFetch failed for " + url, e);
+            return null;
+        }
+    }
+
+    /** The system locale as a BCP 47 tag, e.g. `en-US`, `zh-Hant-HK`. */
+    public static String systemLocale() {
+        return java.util.Locale.getDefault().toLanguageTag();
     }
 
     // ---- Java -> Rust -------------------------------------------------------
@@ -210,7 +313,7 @@ public final class GpuiBridge {
         final Activity a = activity.get();
         if (a == null) return "";
         final File root = new File(a.getFilesDir(), "app-root");
-        final File marker = new File(root, ".rscode-ready-5");
+        final File marker = new File(root, ".rscode-ready-10");
         if (!root.exists() && !root.mkdirs()) return "";
         if (!marker.exists()) {
             try {
@@ -249,19 +352,40 @@ public final class GpuiBridge {
             unzipAsset(a, "exthost.zip", new File(root, "out-exthost"));
             Log.i(TAG, "extension host bundle ready");
             unzipAsset(a, "node_modules.zip", new File(root, "node_modules"));
-            // The spdlog addon is built for desktop only; replace its entry
-            // point with a no-op JS shim shipped as an asset.
-            File spdlog = new File(root, "node_modules/@vscode/spdlog/index.js");
-            if (spdlog.getParentFile() != null) spdlog.getParentFile().mkdirs();
-            try (java.io.InputStream in = a.getAssets().open("spdlog-shim.js");
-                 java.io.OutputStream out = new java.io.FileOutputStream(spdlog)) {
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            // Desktop native addons have no Android build in node_modules.zip
+            // and their entry points load a .node binding at require time,
+            // which would abort the extension host. Replace each entry point
+            // with a soft-failing JS shim shipped under assets/shims/.
+            // node-pty's package "main" is lib/index.js, not index.js.
+            String[][] shims = {
+                {"spdlog-shim.js", "node_modules/@vscode/spdlog/index.js"},
+                {"shims/native-watchdog.js", "node_modules/@vscode/native-watchdog/index.js"},
+                {"shims/node-pty.js", "node_modules/node-pty/lib/index.js"},
+                {"shims/parcel-watcher.js", "node_modules/@parcel/watcher/index.js"},
+                {"shims/keytar.js", "node_modules/keytar/index.js"},
+                {"shims/native-keymap.js", "node_modules/native-keymap/index.js"},
+                {"shims/policy-watcher.js", "node_modules/@vscode/policy-watcher/index.js"},
+                {"shims/sqlite3.js", "node_modules/@vscode/sqlite3/index.js"},
+            };
+            for (String[] shim : shims) {
+                copyAssetFile(a, shim[0], new File(root, shim[1]));
             }
             Log.i(TAG, "node modules ready");
+            marker.createNewFile();
+            Log.i(TAG, "app assets ready in " + root);
         } catch (Exception e) {
             Log.e(TAG, "cannot extract extensions", e);
+        }
+    }
+
+    /** Copies one asset file onto dest, creating parent directories as needed. */
+    private static void copyAssetFile(Activity a, String assetPath, File dest) throws Exception {
+        if (dest.getParentFile() != null) dest.getParentFile().mkdirs();
+        try (java.io.InputStream in = a.getAssets().open(assetPath);
+             java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         }
     }
 

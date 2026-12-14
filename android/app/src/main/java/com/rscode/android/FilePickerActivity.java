@@ -95,10 +95,12 @@ public class FilePickerActivity extends Activity {
             String path = stage(uri);
             if (path != null) {
                 paths.add(path);
-                if (forSave) {
-                    saveUri = uri;
-                    GpuiBridge.registerSaveTarget(path, uri);
-                }
+                // Write back edits to opened documents too, not only to Save
+                // As targets. Tree URIs are not readable as files, so skip
+                // those (folder picking returns a directory URI).
+                if (getIntent().getBooleanExtra("directory", false)) continue;
+                saveUri = uri;
+                GpuiBridge.registerSaveTarget(path, uri);
             }
         }
         GpuiBridge.fileResult(requestCode, paths.toArray(new String[0]));

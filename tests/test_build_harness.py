@@ -10,6 +10,7 @@ Requires bash on PATH (on Windows that is the WSL launcher).
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -99,6 +100,7 @@ class BuildHarnessTest(unittest.TestCase):
             "https://github.com/rokartur/rscode.git",
             "source/rscode",
             "patch -p1 -d source/rscode",
+            "bash tools/prepare-upstream.sh",
             "cargo ndk -t arm64-v8a -o android/jniLibs build --release -p android_shell",
             "librscode_android.so",
             "bun port/tools/build-exthost",
@@ -106,6 +108,9 @@ class BuildHarnessTest(unittest.TestCase):
         ):
             self.assertIn(needle, out)
         self.assertIn("output/rscode-release.apk", out)
+        # prepare-upstream runs before the exthost bundle that needs it.
+        self.assertLess(out.index("bash tools/prepare-upstream.sh"),
+                        out.index("bun port/tools/build-exthost"))
         self.assertFalse((self.ws / "source").exists(), "dry-run must not create source/")
         self.assertFalse((self.ws / "build").exists(), "dry-run must not create build/")
         self.assertFalse((self.ws / "output").exists(), "dry-run must not create output/")
@@ -136,6 +141,60 @@ class BuildHarnessTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("skip-exthost", out)
         self.assertNotIn("bun port/tools/build-exthost)", out)
+        # No exthost means no upstream node deps / extension compilation.
+        self.assertNotIn("prepare-upstream.sh", out)
+
+    # -- tools/prepare-upstream.sh ------------------------------------------
+
+    def test_prepare_upstream_help_and_dry_run(self):
+        (self.ws / "tools").mkdir()
+        script = ROOT / "tools/prepare-upstream.sh"
+        self.assertNotIn(b"\r\n", script.read_bytes(),
+                         "tools/prepare-upstream.sh must use LF endings")
+        shutil.copy2(script, self.ws / "tools/prepare-upstream.sh")
+
+        rc, out = self.run_ws("tools/prepare-upstream.sh", "-h")
+        self.assertEqual(rc, 0, out)
+        for needle in ("--force", "--skip-deps", "--skip-extensions",
+                       "--compile-client", "--dry-run"):
+            self.assertIn(needle, out)
+
+        rc, out = self.run_ws("tools/prepare-upstream.sh", "--dry-run")
+        self.assertEqual(rc, 0, out)
+        for needle in (
+            "pnpm install --ignore-scripts",
+            "--config.node-linker=hoisted",
+            "--config.symlink=false",
+            "compile-extension:git",
+            "compile-extension:css-language-features-client",
+        ):
+            self.assertIn(needle, out)
+        self.assertFalse((self.ws / "source").exists(),
+                         "prepare-upstream dry-run must not create source/")
+        self.assertFalse((self.ws / "build").exists(),
+                         "prepare-upstream dry-run must not create build/")
+
+    def test_prepare_upstream_fails_when_a_core_output_is_missing(self):
+        # A checkout where every core extension is compiled except git.
+        vscode = self.ws / "source/rscode/upstream"
+        vscode.mkdir(parents=True)
+        (self.ws / "tools").mkdir()
+        script = ROOT / "tools/prepare-upstream.sh"
+        shutil.copy2(script, self.ws / "tools/prepare-upstream.sh")
+        tasks = re.findall(r'"([^":]+):(extensions/[^"]+)"',
+                           script.read_text(encoding="utf-8"))
+        self.assertGreater(len(tasks), 10, "could not parse the core task list")
+        for name, out in tasks:
+            if name != "git":
+                (vscode / out).mkdir(parents=True, exist_ok=True)
+                (vscode / out / "compiled.js").write_text("//\n", encoding="utf-8")
+
+        rc, out = self.run_ws("tools/prepare-upstream.sh", "--skip-deps")
+        self.assertNotEqual(rc, 0, out)
+        # git's compile is attempted, its failure is only a warning...
+        self.assertIn("WARNING: compile-extension:git failed", out)
+        # ...but the missing core output is fatal.
+        self.assertIn("core built-in extensions have no compiled output: git", out)
 
     def test_dry_run_explicit_overrides(self):
         rc, out = self.run_ws(

@@ -26,7 +26,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build libssl-dev pkg-config unzip zip
+            clang cmake ninja-build libssl-dev pkg-config unzip zip \
+            patch rsync
 
       - uses: actions/setup-java@v4
         with:
@@ -83,8 +84,28 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('android/**') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      - name: Cache the Android Node runtime
+        uses: actions/cache@v4
+        with:
+          path: .cache/node-android
+          key: node-android-${{ runner.os }}-${{ hashFiles('tools/fetch-node-android.sh') }}
+          restore-keys: node-android-${{ runner.os }}-
+
+      - name: Check harness scripts
+        run: |
+          for f in build.sh build-debug.sh lib/*.sh tools/*.sh; do bash -n "$f"; done
+          python3 -m unittest discover -s tests -v
+          bash build.sh -dry-run
+
+      # -main matches the checkout the patches were developed against
+      # (upstream main, bcb3900); -stable may be older than the patch baseline.
+      # build.sh step 4 (lib/upstream.sh -> tools/prepare-upstream.sh) installs
+      # the upstream pnpm dependencies (upstream/ and upstream/build/) and
+      # compiles the core built-in extensions. That runs inside the harness
+      # because the upstream checkout only exists after the source step;
+      # extension failures are best-effort but a missing core output fails.
       - name: Build APK
-        run: bash build.sh -stable
+        run: bash build.sh -main
 
       - name: Upload APK
         if: github.event_name != 'workflow_dispatch' || inputs.upload_artifact

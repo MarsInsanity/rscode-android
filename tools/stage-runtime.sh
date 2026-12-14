@@ -12,7 +12,9 @@
 #                                                 node_modules symlink
 #                                                 is NOT copied here)
 #   android/app/src/main/assets/node_modules/    (VS Code packages,
-#                                                 beside out-exthost)
+#                                                 beside out-exthost; the
+#                                                 Java host's shims are
+#                                                 baked in at their paths)
 #
 # Why the split: Android 10+ (targetSdk >= 29) refuses exec from a
 # normal app's files dir (W^X). Native code under
@@ -57,11 +59,29 @@ resolve_path() {
 }
 
 NODE_VERSION="${RSCODE_NODE_VERSION:-24.20.0-0}"
+# Only used to warn when the cached libc++_shared.so is not the pinned NDK's.
+NDK_VERSION="${RSCODE_NDK_VERSION:-27.2.12479018}"
 CACHE_DIR="$(resolve_path "${RSCODE_NODE_CACHE:-.cache/node-android}")"
 NODE_SRC_DIR="$(resolve_path "${RSCODE_NODE_SRC_DIR:-$CACHE_DIR/$NODE_VERSION}")"
 JNI_LIBS_DIR="$(resolve_path "${RSCODE_JNI_LIBS_DIR:-android/jniLibs}")"
 ASSETS_DIR="$(resolve_path "${RSCODE_ASSETS_DIR:-android/app/src/main/assets}")"
 VSCODE_SRC_DIR="$(resolve_path "${RSCODE_VSCODE_SRC_DIR:-source/rscode/upstream}")"
+
+# Entry points the Java host replaces after extraction, as
+# <asset under the assets dir>:<entry in node_modules.zip>. Mirrors the
+# shims array in GpuiBridge.extractAppAssets (android/app/src/main/java/
+# com/rscode/android/GpuiBridge.java) - keep the two in sync, the test
+# tests/test_node_runtime.py compares them.
+NODE_MODULE_SHIMS=(
+    "spdlog-shim.js:@vscode/spdlog/index.js"
+    "shims/native-watchdog.js:@vscode/native-watchdog/index.js"
+    "shims/node-pty.js:node-pty/lib/index.js"
+    "shims/parcel-watcher.js:@parcel/watcher/index.js"
+    "shims/keytar.js:keytar/index.js"
+    "shims/native-keymap.js:native-keymap/index.js"
+    "shims/policy-watcher.js:@vscode/policy-watcher/index.js"
+    "shims/sqlite3.js:@vscode/sqlite3/index.js"
+)
 
 # The exthost build writes out-exthost/ inside the RSCode checkout
 # (source/rscode/out-exthost); a repo-root out-exthost/ is also
@@ -98,6 +118,8 @@ Environment:
                             if present, else source/rscode/out-exthost)
   RSCODE_VSCODE_SRC_DIR     VS Code checkout (default: source/rscode/upstream)
   RSCODE_STAGE_NODE_MODULES 0 to skip copying node_modules (default: 1)
+  RSCODE_NDK_VERSION       NDK the Node runtime was built with (default: 27.2.12479018;
+                           only used to warn about a stale libc++_shared.so)
 USAGE
 }
 
@@ -147,7 +169,17 @@ safe_rm_rf() {
 
 stage_node() {
     say "==> Node runtime: $NODE_SRC_DIR -> $JNI_LIBS_DIR/arm64-v8a/"
-    local f
+    local f source_marker=""
+    if [[ -f "$NODE_SRC_DIR/libc++_shared.source" ]]; then
+        source_marker="$(cat -- "$NODE_SRC_DIR/libc++_shared.source")"
+        case "$source_marker" in
+            manual:*|*"$NDK_VERSION"*) ;;
+            *)
+                say "  WARNING: cached libc++_shared.so came from $source_marker, not NDK $NDK_VERSION."
+                say "           Re-run bash tools/fetch-node-android.sh to refresh it before staging."
+                ;;
+        esac
+    fi
     for f in libnode.so libnode_bin.so libc++_shared.so; do
         if [[ ! -s "$NODE_SRC_DIR/$f" ]]; then
             if [[ "$DRY_RUN" == "true" ]]; then
@@ -171,6 +203,54 @@ stage_node() {
         run cp -f -- "$NODE_SRC_DIR/$f" "$abi_dir/$f"
     done
     run chmod +x "$abi_dir/libnode_bin.so"
+}
+
+# zip reads a leading @ in a pattern as a pattern-file name; a character
+# class matches the same entry without that meaning.
+zip_exclude_pattern() {
+    case "$1" in
+        @*) printf '[@]%s' "${1#@}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# Zip node_modules with the Java host's shims already at their target
+# paths: first-launch extraction then installs a working tree in one
+# pass, instead of copying the shims only after the whole unzip.
+stage_node_modules_zip() {
+    local modules_src="$1"
+    local excludes=() shims=() entry asset target shim_tmp
+    for entry in "${NODE_MODULE_SHIMS[@]}"; do
+        asset="$ASSETS_DIR/${entry%%:*}"
+        target="${entry#*:}"
+        excludes+=(-x "$(zip_exclude_pattern "$target")")
+        if [[ -f "$asset" ]]; then
+            shims+=("$asset:$target")
+        else
+            say "  WARNING: shim source missing: $asset (the Java host still applies it after extraction)"
+        fi
+    done
+    if [[ "$DRY_RUN" == "true" ]]; then
+        say "+ (cd $modules_src && zip -qr $ASSETS_DIR/node_modules.zip . ${excludes[*]})"
+        for entry in "${shims[@]+"${shims[@]}"}"; do
+            say "+ add ${entry%%:*} as ${entry#*:} inside node_modules.zip"
+        done
+        return 0
+    fi
+    (cd -- "$modules_src" && zip -qr "$ASSETS_DIR/node_modules.zip" . "${excludes[@]}") \
+        || fail "could not zip node_modules"
+    (( ${#shims[@]} > 0 )) || return 0
+    shim_tmp="$(mktemp -d "${TMPDIR:-/tmp}/rscode-shims.XXXXXX")"
+    for entry in "${shims[@]}"; do
+        target="${entry#*:}"
+        mkdir -p -- "$shim_tmp/$(dirname -- "$target")"
+        cp -f -- "${entry%%:*}" "$shim_tmp/$target"
+    done
+    if ! (cd -- "$shim_tmp" && zip -qr "$ASSETS_DIR/node_modules.zip" .); then
+        rm -rf -- "$shim_tmp"
+        fail "could not add the shims to node_modules.zip"
+    fi
+    rm -rf -- "$shim_tmp"
 }
 
 stage_assets() {
@@ -254,8 +334,7 @@ stage_assets() {
         fi
         [[ -n "$modules_src" ]] \
             || fail "no node_modules found at $EXTHOST_DIR/node_modules or $VSCODE_SRC_DIR/node_modules. The exthost build links VS Code's node_modules there; set RSCODE_STAGE_NODE_MODULES=0 to stage assets without it."
-        (cd -- "$modules_src" && zip -qr "$ASSETS_DIR/node_modules.zip" .) \
-            || fail "could not zip node_modules"
+        stage_node_modules_zip "$modules_src"
     else
         say "  RSCODE_STAGE_NODE_MODULES=0: skipping node_modules (the exthost will not resolve its packages)."
     fi

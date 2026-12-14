@@ -146,6 +146,14 @@ fn init_storage_paths() {
     };
     set_env("RSCODE_HOME", &files_dir);
     set_env("RSCODE_USER_DATA", &format!("{files_dir}/user-data"));
+    // The workbench's Android `os_locale()` reads this instead of falling back
+    // to en-US; the Java host returns the device locale as a BCP 47 tag.
+    if let Some(locale) = bridge()
+        .and_then(|bridge| bridge.system_locale())
+        .filter(|locale| !locale.is_empty())
+    {
+        set_env("RSCODE_LOCALE", &locale);
+    }
     let app_root = bridge()
         .and_then(|bridge| bridge.prepare_app_root())
         .filter(|root| !root.is_empty())
