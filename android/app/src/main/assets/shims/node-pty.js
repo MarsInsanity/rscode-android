@@ -19,6 +19,13 @@
 'use strict';
 
 const childProcess = require('child_process');
+const fs = require('fs');
+
+// Android ships mksh at /system/bin/sh and has no /bin/bash, which is what
+// VS Code's default Linux terminal profile asks for.
+function systemShell() {
+	return fs.existsSync('/system/bin/sh') ? '/system/bin/sh' : '/bin/sh';
+}
 const StringDecoder = require('string_decoder').StringDecoder;
 const osConstants = (() => {
 	try {
@@ -143,7 +150,16 @@ class ShimPty {
 			if (typeof file !== 'string' || !file) {
 				throw new Error('no executable file given to spawn()');
 			}
-			child = childProcess.spawn(file, argv, spawnOpts);
+			// VS Code asks for /bin/bash (or the user's shell), and Android
+			// has neither that path nor /bin. Fall back to the system shell
+			// so a terminal still opens instead of failing with ENOENT.
+			const executable = fs.existsSync(file) ? file : systemShell();
+			if (executable !== file) {
+				this._announce(
+					`[rscode node-pty shim] ${file} is not on this device; using ${executable}`,
+				);
+			}
+			child = childProcess.spawn(executable, argv, spawnOpts);
 		} catch (err) {
 			this._failSoft(err, file);
 			return;
@@ -226,6 +242,17 @@ class ShimPty {
 		if (this._paused) {
 			this.pause();
 		}
+	}
+
+	/** Writes a notice into the terminal output without ending the session. */
+	_announce(text) {
+		const line = String(text) + '\r\n';
+		if (this._exitEmitted) {
+			return;
+		}
+		// Deferred like _failSoft so a listener attached just after spawn()
+		// still sees the line.
+		setTimeout(() => this._emitData(line), 0);
 	}
 
 	_failSoft(err, file) {
