@@ -1,9 +1,34 @@
-# Terminal on Android: pipe-backed node-pty shim
+# Terminal on Android: PTY helper plus node-pty shim
+
+## Real pseudo-terminal: `libptyrun.so`
+
+`tools/ptyrun/ptyrun.c` is built for arm64 by `tools/build-ptyrun-android.sh`
+into `android/jniLibs/arm64-v8a/libptyrun.so` (static ELF, executable from
+nativeLibraryDir). The node-pty shim finds it beside `libnode_bin.so`
+(`path.dirname(process.env.RSCODE_NODE_BIN)/libptyrun.so`) and spawns it with
+the requested shell/command. `ptyrun` opens a pty with `forkpty()`, runs the
+program as its session leader with the initial `COLUMNS`/`LINES` as the pty
+window size, and relays bytes between the pty master and stdin/stdout.
+
+What this buys over pipes: `isatty()` is true and `tty` reports `/dev/pts/N`;
+line discipline provides echo, canonical/raw modes, `stty size`, colours and
+line editing (mksh readline is active); Ctrl-C (0x03 byte from the terminal)
+sends SIGINT to the foreground process group; Ctrl-Z/SIGTSTP and job control
+work. The shim passes a control pipe on fd 3 (`PTYRUN_CONTROL=1`): each
+`resize(cols, rows)` writes `COLS ROWS\n`, `ptyrun` applies `TIOCSWINSZ` and
+the kernel sends SIGWINCH to the foreground process group. A pty-run helper
+tested on the host (TTY, initial size, resize, Ctrl-C, exit codes) and on a
+Xiaomi Pad 8 (Android 17) covers these paths.
+
+When `libptyrun.so` is absent (a build without the helper), the shim falls
+back to the plain pipe path described below.
+
+## Node-pty shim (pipe fallback and IPty surface)
 
 `android/app/src/main/assets/shims/node-pty.js` is staged by the build over
-`node_modules/node-pty/lib/index.js` (see `tools/stage-runtime.sh`). It is no
-longer idle: `spawn()` starts a real child process with Node's
-`child_process.spawn()` and drives the `IPty` surface VS Code expects:
+`node_modules/node-pty/lib/index.js` (see `tools/stage-runtime.sh`). `spawn()`
+starts a real child process with Node's `child_process.spawn()` and drives the
+`IPty` surface VS Code expects:
 
 | IPty member | Shim behaviour |
 |---|---|
@@ -98,10 +123,14 @@ binary needs only Android system libraries; verified on a Xiaomi Pad 8
 (Android 17): `fastfetch` in the integrated terminal prints OS, kernel, host,
 uptime, memory and CPU.
 
-## Android limits
+## Android limits (pipe fallback without `libptyrun.so`)
 
-These follow from using pipes instead of a real PTY; they are inherent to
-the pure-JS approach, not quirks of this file.
+These follow from using pipes instead of a real PTY; with `libptyrun.so`
+staged (the normal APK build) the shell runs under a real pseudo-terminal and
+these do not apply. `kill()` signals the ptyrun process; its exit closes the
+pty master, so the foreground process group receives SIGHUP. The shell is
+still `/system/bin/sh` (mksh) on the device's own filesystem (no bundled Linux
+userland or package manager; `git` and `fastfetch` are staged separately).
 
 - **Shell path.** There is no bundled Android `node-pty` build and no
   executable shell can be shipped in app-private storage for exec purposes

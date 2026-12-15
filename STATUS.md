@@ -58,9 +58,10 @@ Last updated: 2026-12-15.
   found beside this build"). Virtual-host `serveResource` responses and range
   requests are still unverified on device (range is not forwarded). Desktop
   clipboard formats are inert.
-- Terminals open the system shell (`/system/bin/sh`) through the pure-JS
-  node-pty pipe shim; on device a prompt appears and commands run (no TTY, so
-  interactive programs need care and there is no `pkg` package manager).
+- Terminals run the system shell (`/system/bin/sh`) under the staged PTY
+  helper `libptyrun.so` (forkpty relay with resize via a control pipe), so the
+  shell sees a real TTY: colours, line editing, job control and Ctrl-C work.
+  There is no `pkg` package manager or bundled Linux userland.
   `fastfetch` 2.72.0 (official Android aarch64 build) is staged as
   `libfastfetch.so` and linked into the PATH directory beside `git`; on device
   the terminal runs it and prints the system summary.

@@ -7,8 +7,12 @@
 // and kills anything that imports it (e.g. the terminal pty host).
 //
 // This shim implements the IPty surface VS Code's terminal expects in pure
-// JavaScript on top of child_process.spawn(): pipes rather than a real PTY
-// (see TERMINAL-ANDROID.md for the limits that imposes). stdout and stderr
+// JavaScript on top of child_process.spawn(). When the staged PTY helper
+// (libptyrun.so, beside libnode_bin.so in nativeLibraryDir) is present, the
+// program runs under a real pseudo-terminal and this shim relays bytes over
+// pipes to it, so terminals see a TTY (colours, job control, Ctrl-C, window
+// size). Without the helper it falls back to plain pipes (see
+// TERMINAL-ANDROID.md for the limits that imposes). stdout and stderr
 // are merged into onData as UTF-8 strings, write() forwards to the child's
 // stdin, kill() forwards the signal, and the child's close is reported once
 // as onExit({ exitCode, signal }).
@@ -25,6 +29,33 @@ const fs = require('fs');
 // VS Code's default Linux terminal profile asks for.
 function systemShell() {
 	return fs.existsSync('/system/bin/sh') ? '/system/bin/sh' : '/bin/sh';
+}
+
+// The PTY helper is built into the APK's native library directory beside
+// libnode_bin.so, whose path the app exports as RSCODE_NODE_BIN. Returns null
+// when it is not staged (pipe fallback).
+function findPtyRun() {
+	const path = require('path');
+	const nodeBin = process.env.RSCODE_NODE_BIN;
+	if (typeof nodeBin === 'string' && nodeBin) {
+		const candidate = path.join(path.dirname(nodeBin), 'libptyrun.so');
+		try {
+			fs.accessSync(candidate, fs.constants.X_OK);
+			return candidate;
+		} catch (e) {}
+	}
+	const dirs = String(process.env.PATH || '').split(':');
+	for (const dir of dirs) {
+		if (!dir) {
+			continue;
+		}
+		const candidate = path.join(dir, 'pty-run');
+		try {
+			fs.accessSync(candidate, fs.constants.X_OK);
+			return candidate;
+		} catch (e) {}
+	}
+	return null;
 }
 const StringDecoder = require('string_decoder').StringDecoder;
 const osConstants = (() => {
@@ -65,6 +96,7 @@ class ShimPty {
 		this._spawnFailed = false;
 		this._closeCode = null;
 		this._closeSignal = null;
+		this._control = null;
 
 		// Environment: an explicit options.env replaces process.env (node-pty
 		// semantics), except that a missing PATH is inherited so a bare
@@ -135,15 +167,6 @@ class ShimPty {
 			: args === undefined || args === null
 				? []
 				: [args];
-		const spawnOpts = {
-			env: this._env,
-			stdio: ['pipe', 'pipe', 'pipe'],
-			detached: false,
-			windowsHide: true,
-		};
-		if (typeof opts.cwd === 'string' && opts.cwd) {
-			spawnOpts.cwd = opts.cwd;
-		}
 
 		let child;
 		try {
@@ -159,7 +182,33 @@ class ShimPty {
 					`[rscode node-pty shim] ${file} is not on this device; using ${executable}`,
 				);
 			}
-			child = childProcess.spawn(executable, argv, spawnOpts);
+			// Run under the PTY helper when staged: it gives the program a
+			// real terminal (fd 3 is a control pipe for window resizes).
+			const ptyRun = findPtyRun();
+			let spawnFile = executable;
+			let spawnArgs = argv;
+			if (ptyRun) {
+				spawnFile = ptyRun;
+				spawnArgs = [executable].concat(argv);
+				this._env.PTYRUN_CONTROL = '1';
+			}
+			const spawnOpts = {
+				env: this._env,
+				stdio: ptyRun
+					? ['pipe', 'pipe', 'pipe', 'pipe']
+					: ['pipe', 'pipe', 'pipe'],
+				detached: false,
+				windowsHide: true,
+			};
+			if (typeof opts.cwd === 'string' && opts.cwd) {
+				spawnOpts.cwd = opts.cwd;
+			}
+			child = childProcess.spawn(spawnFile, spawnArgs, spawnOpts);
+			this._control =
+				ptyRun && child.stdio && child.stdio[3] ? child.stdio[3] : null;
+			if (this._control) {
+				this._control.on('error', () => {});
+			}
 		} catch (err) {
 			this._failSoft(err, file);
 			return;
@@ -386,11 +435,10 @@ class ShimPty {
 		if (typeof rows === 'number' && Number.isFinite(rows) && rows > 0) {
 			this.rows = Math.floor(rows);
 		}
-		// A pipe has no window size to change after spawn: the child already
-		// copied its environment, so COLUMNS/LINES only take effect for
-		// shells/programs that re-read them (and for later spawns via
-		// process.env). SIGWINCH is the conventional nudge for programs
-		// that query their size per-draw; most ignore it without a TTY.
+		// With the PTY helper the new size goes over the control pipe and the
+		// pty line discipline sends SIGWINCH to the foreground process group.
+		// Without it the child already copied its environment, so COLUMNS/LINES
+		// only take effect for shells/programs that re-read them.
 		try {
 			process.env.COLUMNS = String(this.cols);
 			process.env.LINES = String(this.rows);
@@ -398,6 +446,11 @@ class ShimPty {
 		if (this._env) {
 			this._env.COLUMNS = String(this.cols);
 			this._env.LINES = String(this.rows);
+		}
+		if (this._control && !this._control.destroyed) {
+			try {
+				this._control.write(this.cols + ' ' + this.rows + '\n');
+			} catch (e) {}
 		}
 		if (this._child && !this._exited) {
 			try {

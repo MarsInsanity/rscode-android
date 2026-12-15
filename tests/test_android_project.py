@@ -68,6 +68,20 @@ class AndroidProjectTest(unittest.TestCase):
         script = ROOT / "tools/stage-fastfetch-android.sh"
         self.assertNotIn(b"\r\n", script.read_bytes(), "stage script must use LF endings")
 
+    def test_terminal_pty_helper_is_built_and_used(self):
+        packaging = HARNESS.read_text()
+        self.assertIn("build-ptyrun-android.sh", packaging)
+        build = ROOT / "tools/build-ptyrun-android.sh"
+        self.assertNotIn(b"\r\n", build.read_bytes())
+        source = (ROOT / "tools/ptyrun/ptyrun.c").read_text()
+        self.assertIn("forkpty(&master", source)
+        self.assertIn("TIOCSWINSZ", source)
+        shim = (ROOT / "android/app/src/main/assets/shims/node-pty.js").read_text()
+        self.assertIn("libptyrun.so", shim)
+        self.assertIn("function findPtyRun", shim)
+        self.assertIn("PTYRUN_CONTROL", shim)
+        self.assertIn("this._control.write(this.cols + ' ' + this.rows", shim)
+
     def test_java_loads_the_library(self):
         text = (JAVA / "GpuiBridge.java").read_text()
         self.assertIn('System.loadLibrary("rscode_android")', text)

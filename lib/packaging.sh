@@ -92,6 +92,7 @@ build_native_library() {
 # packages into the APK. Without this the app can open but extensions cannot run.
 stage_android_runtime() {
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        echo "+ bash tools/build-ptyrun-android.sh"
         echo "+ bash tools/stage-fastfetch-android.sh"
         if [[ "${SKIP_EXTHOST:-false}" != "true" ]]; then
             echo "+ bash tools/fetch-node-android.sh"
@@ -100,6 +101,11 @@ stage_android_runtime() {
             echo "  -skip-exthost: Node runtime and exthost assets not staged (extensions unavailable)."
         fi
         return 0
+    fi
+    if [[ -f "$ROOT/tools/build-ptyrun-android.sh" ]]; then
+        echo "  building the terminal PTY helper..."
+        bash "$ROOT/tools/build-ptyrun-android.sh" \
+            || fail "could not build the PTY helper; see tools/build-ptyrun-android.sh."
     fi
     if [[ -f "$ROOT/tools/stage-fastfetch-android.sh" ]]; then
         echo "  staging fastfetch for the terminal..."
