@@ -26,9 +26,13 @@ public class GpuiActivity extends NativeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+        // Attach before super.onCreate: NativeActivity starts the native
+        // thread inside it, and that thread reads the files dir to derive
+        // every data path. Attaching afterwards is a race that can leave the
+        // app with no writable root.
         GpuiBridge.attach(this);
         GpuiWebView.attach(this);
+        super.onCreate(savedInstanceState);
 
         // Android asks the focused View for an InputConnection, not the
         // Activity. NativeActivity has no content view, so add a tiny invisible
