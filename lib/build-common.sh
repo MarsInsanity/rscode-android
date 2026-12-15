@@ -19,8 +19,8 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 trap 'rc=$?; echo "ERROR: build stopped at line $LINENO: $BASH_COMMAND (exit $rc)" >&2; exit $rc' ERR
 
 # User-facing options (env vars are the override hook for app/package names).
-BUILD_SOURCE="stable"      # stable | main | tag
-SOURCE_REF=""              # requested tag/branch when BUILD_SOURCE=tag, else ""
+BUILD_SOURCE="stable"      # stable | main | tag | commit
+SOURCE_REF=""              # tag, branch or commit when BUILD_SOURCE=tag|commit, else ""
 APPNAME="${RSCODE_APPNAME:-RSCode}"
 PACKAGENAME="${RSCODE_PACKAGENAME:-com.rscode.android}"
 SKIP_EXTHOST="false"
@@ -37,6 +37,7 @@ Source selection (default: -stable):
   -stable             Latest stable upstream release tag
   -tag=<tag>          Specific upstream tag, e.g. -tag=v1.150.0.1
   -main               Upstream main branch
+  -commit=<sha>       Exact upstream commit (the patches' baseline)
 
 Options:
   -appname=<name>     Display name (default follows RSCODE_APPNAME, else RSCode)
@@ -75,6 +76,7 @@ while [[ $# -gt 0 ]]; do
         -stable) BUILD_SOURCE="stable"; SOURCE_REF="" ;;
         -main|--main) BUILD_SOURCE="main"; SOURCE_REF="main" ;;
         -tag=*) BUILD_SOURCE="tag"; SOURCE_REF="${1#-tag=}" ;;
+        -commit=*) BUILD_SOURCE="commit"; SOURCE_REF="${1#-commit=}" ;;
         -appname=*) APPNAME="${1#-appname=}"; export RSCODE_APPNAME="$APPNAME" ;;
         -packagename=*) PACKAGENAME="${1#-packagename=}"; export RSCODE_PACKAGENAME="$PACKAGENAME" ;;
         -skip-exthost|--skip-exthost) SKIP_EXTHOST="true" ;;
@@ -87,7 +89,7 @@ done
 
 # Validate before touching the filesystem or the toolchain, so a bad ref
 # fails the same way in dry-run and real builds.
-if [[ "$BUILD_SOURCE" == "tag" ]]; then
+if [[ "$BUILD_SOURCE" == "tag" || "$BUILD_SOURCE" == "commit" ]]; then
     validate_ref "$SOURCE_REF" || exit 2
 fi
 if [[ -z "$APPNAME" ]]; then

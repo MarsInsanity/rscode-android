@@ -102,15 +102,15 @@ jobs:
           python3 -m unittest discover -s tests -v
           bash build.sh -dry-run
 
-      # -main matches the checkout the patches were developed against
-      # (upstream main, bcb3900); -stable may be older than the patch baseline.
       # build.sh step 4 (lib/upstream.sh -> tools/prepare-upstream.sh) installs
-      # the upstream pnpm dependencies (upstream/ and upstream/build/) and
-      # compiles the core built-in extensions. That runs inside the harness
-      # because the upstream checkout only exists after the source step;
-      # extension failures are best-effort but a missing core output fails.
+      # the upstream pnpm dependencies and compiles the core built-in
+      # extensions; it runs inside the harness because the upstream checkout
+      # only exists after the source step.
+      # -commit pins the exact upstream commit the patches target: upstream
+      # main moves (rusqlite went to 0.44 after bcb3900) and a moving base
+      # breaks the patch baseline.
       - name: Build APK
-        run: bash build.sh -main
+        run: bash build.sh -commit=bcb3900
 
       - name: Upload APK
         if: github.event_name != 'workflow_dispatch' || inputs.upload_artifact

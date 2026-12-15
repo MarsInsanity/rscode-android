@@ -69,10 +69,14 @@ checkout_source() {
                 ;;
             main) RESOLVED_REF="main" ;;
             tag) RESOLVED_REF="$SOURCE_REF" ;;
+            commit) RESOLVED_REF="$SOURCE_REF" ;;
         esac
         if [[ -d "$SRC_DIR/.git" ]]; then
             echo "  source/rscode already exists; would reuse it as-is (${local_tag:-unknown ref}; local changes are never reset)"
             echo "+ git -C source/rscode fetch --depth 1 origin $RESOLVED_REF   # only when the checkout is clean"
+        elif [[ "${BUILD_SOURCE:-stable}" == "commit" ]]; then
+            echo "+ git clone --filter=blob:none --no-checkout $UPSTREAM_URL source/rscode"
+            echo "+ git -C source/rscode checkout --detach $RESOLVED_REF"
         else
             echo "+ git clone --depth 1 --branch $RESOLVED_REF $UPSTREAM_URL source/rscode"
         fi
@@ -92,6 +96,7 @@ checkout_source() {
             ;;
         main) RESOLVED_REF="main" ;;
         tag) RESOLVED_REF="$SOURCE_REF" ;;
+        commit) RESOLVED_REF="$SOURCE_REF" ;;
     esac
     echo "  requested ref: $RESOLVED_REF"
 
@@ -125,8 +130,17 @@ checkout_source() {
             fail "source/rscode exists but is not a git checkout. Move it aside manually before retrying."
         fi
         echo "  cloning $UPSTREAM_URL (ref: $RESOLVED_REF) into source/rscode..."
-        git clone --depth 1 --branch "$RESOLVED_REF" "$UPSTREAM_URL" "$SRC_DIR" \
-            || fail "clone of $UPSTREAM_URL at ref '$RESOLVED_REF' failed. Check the ref name (-tag=), the network and free disk space, then retry."
+        if [[ "${BUILD_SOURCE:-stable}" == "commit" ]]; then
+            # A commit SHA is not a branch, so clone metadata only and check
+            # the exact commit out. Patches are written against that tree.
+            git clone --filter=blob:none --no-checkout "$UPSTREAM_URL" "$SRC_DIR" \
+                || fail "clone of $UPSTREAM_URL failed. Check the network and free disk space, then retry."
+            git -C "$SRC_DIR" checkout --detach "$RESOLVED_REF" \
+                || fail "could not check out commit '$RESOLVED_REF' (is it on the main branch?)."
+        else
+            git clone --depth 1 --branch "$RESOLVED_REF" "$UPSTREAM_URL" "$SRC_DIR" \
+                || fail "clone of $UPSTREAM_URL at ref '$RESOLVED_REF' failed. Check the ref name (-tag=), the network and free disk space, then retry."
+        fi
     fi
 
     local actual
