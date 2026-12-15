@@ -42,6 +42,13 @@ class AndroidProjectTest(unittest.TestCase):
         }
         self.assertTrue(expected.issubset(provided), expected - provided)
 
+    def test_webview_host_is_wired(self):
+        webview = (ROOT / "android/app/src/main/java/com/rscode/android/GpuiWebView.java").read_text()
+        self.assertIn("native void webviewMessage(int id, String message)", webview)
+        activity = (ROOT / "android/app/src/main/java/com/rscode/android/GpuiActivity.java").read_text()
+        self.assertIn("GpuiWebView.attach(this)", activity)
+        self.assertIn("GpuiWebView.detach(this)", activity)
+
     def test_java_loads_the_library(self):
         text = (JAVA / "GpuiBridge.java").read_text()
         self.assertIn('System.loadLibrary("rscode_android")', text)

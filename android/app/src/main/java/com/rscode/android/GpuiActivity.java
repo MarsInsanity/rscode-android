@@ -28,6 +28,7 @@ public class GpuiActivity extends NativeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         GpuiBridge.attach(this);
+        GpuiWebView.attach(this);
 
         // Android asks the focused View for an InputConnection, not the
         // Activity. NativeActivity has no content view, so add a tiny invisible
@@ -40,6 +41,7 @@ public class GpuiActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        GpuiWebView.detach(this);
         GpuiBridge.detach(this);
         super.onDestroy();
     }
