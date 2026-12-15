@@ -284,11 +284,19 @@ public final class GpuiBridge {
             focus.setFocusableInTouchMode(true);
             focus.requestFocus();
             final View target = focus;
-            if (!imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)) {
+            // Temporary diagnostics for the missing-keyboard report.
+            Log.i(TAG, "showIme: focus=" + target.getClass().getSimpleName()
+                    + " focused=" + target.isFocused()
+                    + " token=" + (target.getWindowToken() != null));
+            boolean shown = imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT);
+            Log.i(TAG, "showIme: implicit result=" + shown);
+            if (!shown) {
                 // Some keyboards ignore an implicit request when no hardware
                 // keyboard state changed; force it on a retry.
-                target.postDelayed(() ->
-                        imm.showSoftInput(target, InputMethodManager.SHOW_FORCED), 100);
+                target.postDelayed(() -> {
+                    boolean forced = imm.showSoftInput(target, InputMethodManager.SHOW_FORCED);
+                    Log.i(TAG, "showIme: forced result=" + forced);
+                }, 100);
             }
         });
     }

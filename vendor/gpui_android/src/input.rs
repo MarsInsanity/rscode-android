@@ -250,6 +250,10 @@ fn translate_key(
     platform: &AndroidPlatformInner,
     state: &mut InputState,
 ) -> Vec<WindowInput> {
+    // Temporary diagnostics for keystroke lag: warns when one key's
+    // translation costs more than a frame. Remove once the slow stage is
+    // identified (see STATUS).
+    let start = std::time::Instant::now();
     let mut out = Vec::new();
     let meta = key.meta_state();
     sync_modifiers(meta, state, &mut out);
@@ -259,6 +263,7 @@ fn translate_key(
     }
 
     let typed = resolve_character(platform, key, state);
+    let resolve_us = start.elapsed().as_micros();
     let Some(keystroke) = keyboard::keystroke_for(key.key_code(), meta, typed) else {
         // Printable-looking keys that resolve to nothing are the symptom of a
         // broken character map; name the keycode so logcat shows why.
@@ -292,6 +297,16 @@ fn translate_key(
         }))),
         // `Multiple` repeats are reported as Down events with repeat_count > 0.
         _ => {}
+    }
+    let total_us = start.elapsed().as_micros();
+    if total_us > 25_000 {
+        log::warn!(
+            "gpui_android: slow key {:?} {:?}: translate {}us total (resolve {}us)",
+            key.action(),
+            key.key_code(),
+            total_us,
+            resolve_us
+        );
     }
     out
 }

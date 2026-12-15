@@ -25,8 +25,8 @@ use gpui::{
     px, size, AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs,
     Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
-    WindowInsets, WindowParams, WindowVisibility,
+    TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowControls, WindowInsets, WindowParams, WindowVisibility,
 };
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use log::{debug, info, warn};
@@ -481,30 +481,59 @@ impl AndroidWindowShared {
             _ => {}
         }
 
+        let t_callback = std::time::Instant::now();
         let mut callback = self.callbacks.borrow_mut().input.take();
         let propagate = match callback.as_mut() {
             Some(callback) => callback(input.clone()).propagate,
             None => true,
         };
         self.callbacks.borrow_mut().input = callback;
+        let callback_us = t_callback.elapsed().as_micros();
 
         // Typed characters. As on X11 and Wayland, the app's key handling runs
         // first; if it leaves the event propagating and only Shift is held,
         // the character goes to the focused text field. Without this, every
         // printable key is dropped: RSCode resolves keys itself and never asks
         // GPUI to type them.
+        let mut insert_us = 0;
         if propagate {
             if let PlatformInput::KeyDown(event) = &input {
                 if event.keystroke.modifiers.is_subset_of(&Modifiers::shift()) {
                     if let Some(key_char) = event.keystroke.key_char.as_ref() {
+                        let t_insert = std::time::Instant::now();
                         let handler = self.state.borrow_mut().input_handler.take();
                         if let Some(mut handler) = handler {
                             handler.replace_text_in_range(None, key_char);
                             self.state.borrow_mut().input_handler = Some(handler);
                         }
+                        insert_us = t_insert.elapsed().as_micros();
                     }
                 }
             }
+        }
+
+        // Tapping a text field must summon the soft keyboard. RSCode never
+        // calls `request_virtual_keyboard` itself (a desktop habit: focusing
+        // is enough there), so do it here on tap release while a text input
+        // is registered. Mouse and trackpad taps are excluded: they mean a
+        // physical keyboard is in use.
+        // Temporary info log: confirms the tap-to-keyboard path fires (see STATUS).
+        if let PlatformInput::Touch(event) = &input {
+            if matches!(event.phase, TouchPhase::Ended)
+                && self.state.borrow().input_handler.is_some()
+            {
+                log::info!("gpui_android: tap on text input, requesting keyboard");
+                self.inner.app.show_soft_input(true);
+                runtime::set_soft_input_visible(true);
+            }
+        }
+
+        if callback_us + insert_us > 25_000 {
+            log::warn!(
+                "gpui_android: slow input dispatch: app-callback {}us, text-insert {}us",
+                callback_us,
+                insert_us
+            );
         }
 
         // Input almost always invalidates the frame.
