@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.DocumentsContract;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -110,10 +109,7 @@ public class FilePickerActivity extends Activity {
     private String stage(Uri uri) {
         try {
             takePermission(uri);
-            String name = DocumentsContract.getDocumentId(uri);
-            int slash = name.lastIndexOf('/');
-            if (slash >= 0) name = name.substring(slash + 1);
-            if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "document";
+            String name = displayName(uri);
 
             File dir = new File(getCacheDir(), "picked");
             if (!dir.exists() && !dir.mkdirs()) return null;
@@ -133,13 +129,46 @@ public class FilePickerActivity extends Activity {
         }
     }
 
+    /**
+     * A safe file name for a document. Files/Drive/cloud providers answer
+     * OpenableColumns; DocumentsContract.getDocumentId throws for providers
+     * that are not a DocumentsProvider, which used to fail the whole pick.
+     */
+    private String displayName(Uri uri) {
+        String name = null;
+        try (android.database.Cursor cursor = getContentResolver().query(
+                uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                name = cursor.getString(0);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "no display name for " + uri, e);
+        }
+        if (name == null || name.isEmpty()) {
+            name = uri.getLastPathSegment();
+        }
+        if (name == null) name = "document";
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "document";
+        return name;
+    }
+
     private void takePermission(Uri uri) {
+        // Prefer read+write, but a read-only provider still has to work.
+        int both = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         try {
-            int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-            getContentResolver().takePersistableUriPermission(uri, flags);
-        } catch (Exception ignored) {
-            // Some providers do not grant persistable permissions; the staged
-            // copy still works for this process.
+            getContentResolver().takePersistableUriPermission(uri, both);
+            return;
+        } catch (Exception readWriteFailed) {
+            try {
+                getContentResolver().takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+                // Some providers do not grant persistable permissions; the
+                // staged copy still works for this process.
+            }
         }
     }
 
