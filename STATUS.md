@@ -44,9 +44,11 @@ Last updated: 2026-12-14.
   unsupported.
 - Native-side HTTP and system locale are stubbed on Android (assumed by a new
   patch being written).
-- Webviews and desktop clipboard formats are still inert stubs; extensions
-  that need a webview (for example Markdown preview) will not render their
-  content. Terminals spawn a shell via the shim but are unverified on device.
+- The Android WebView host now starts (Android's WebView sandbox process is
+  visible), and page-to-native messages are wired. Virtual-host resource
+  serving is not implemented yet, so webview content may be blank; Markdown
+  preview and similar extensions remain unverified. Desktop clipboard formats
+  are inert. Terminals spawn a shell via the shim but are unverified on device.
 - Secrets are stored in memory, not in the Android keystore.
 - No release has been built or published. Five commits are on the fork's main.
 
