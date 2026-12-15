@@ -57,6 +57,13 @@ build_native_library() {
     # own filesystem rather than on a Windows-mounted drive.
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/rscode-android-target}"
     echo "  building the Rust cdylib with cargo-ndk (arm64-v8a, API ${TARGET_SDK:-35})..."
+    # The checkout pins its own Rust toolchain (native/rust-toolchain.toml).
+    # A fresh runner installs it without the Android target, so add the
+    # target to whichever toolchain that directory resolves to.
+    if command -v rustup >/dev/null 2>&1; then
+        (cd "$SRC_DIR/native" && rustup target add "$TARGET" >/dev/null 2>&1) \
+            || echo "  WARNING: could not add the $TARGET target via rustup; assuming it is installed." >&2
+    fi
     (cd "$SRC_DIR/native" && cargo ndk -t arm64-v8a -o "$JNI_LIBS_DIR" build $release_flag -p android_shell) \
         || fail "cargo ndk build failed (see output above)."
 
