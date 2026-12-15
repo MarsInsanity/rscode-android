@@ -1,0 +1,49 @@
+diff --git a/native/crates/app/src/workbench/editor_view/font_info.rs b/native/crates/app/src/workbench/editor_view/font_info.rs
+index 35ae7b2..40e6237 100644
+--- a/native/crates/app/src/workbench/editor_view/font_info.rs
++++ b/native/crates/app/src/workbench/editor_view/font_info.rs
+@@ -52,7 +52,7 @@ impl Workbench {
+ 
+     /// `editor_font`'s family where the editor's text resolved it, for the parts drawn inside it.
+     pub(in crate::workbench) fn editor_font_family(&self, editor: &OpenEditor) -> &'static str {
+-        RESOLVED.lock().unwrap().get(&self.editor_option(editor, &FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT)
++        RESOLVED.lock().unwrap().get(&self.editor_option(editor, &FONT_FAMILY)).copied().unwrap_or(DEFAULT_EDITOR_FONT)
+     }
+ 
+     /// `editor_font` as the editor's text resolved it: the font info of the widgets drawn over a code editor.
+@@ -71,7 +71,7 @@ impl Workbench {
+     /// `global_editor_font` as an editor resolved it, else in the port's editor font: the font info of the views
+     /// that read the `editor` configuration (`createBareFontInfoFromRawSettings`).
+     pub(in crate::workbench) fn global_editor_font_info(&self) -> EditorFont {
+-        let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT);
++        let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).copied().unwrap_or(DEFAULT_EDITOR_FONT);
+         bare_font_info(family, self.global_editor_option(&FONT_WEIGHT), self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
+     }
+ }
+@@ -111,10 +111,17 @@ const MONOSPACE_FAMILIES: &[&str] = if cfg!(target_os = "linux") {
+     LINUX_MONOSPACE_FAMILIES
+ } else if cfg!(target_os = "windows") {
+     &["Consolas", "Courier New"]
++} else if cfg!(target_os = "android") {
++    ANDROID_MONOSPACE_FAMILIES
+ } else {
+     &[EDITOR_FONT]
+ };
+ const LINUX_MONOSPACE_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Droid Sans Mono"];
++/// Android's `/system/fonts`: `monospace` in fonts.xml is Droid Sans Mono (Cutive Mono is `serif-monospace`).
++const ANDROID_MONOSPACE_FAMILIES: &[&str] = &["Droid Sans Mono", "Cutive Mono", "Noto Sans Mono"];
++/// The port's editor font where no family of a list is installed: Menlo on the desktops, which ships it; Android has
++/// no Menlo, and its monospace face is Droid Sans Mono.
++const DEFAULT_EDITOR_FONT: &str = if cfg!(target_os = "android") { "Droid Sans Mono" } else { EDITOR_FONT };
+ 
+ /// The CSS `font-family` list's families in order, unquoted; the generic name `monospace` expanded to the `monospace` families.
+ fn font_family_candidates<'a>(list: &'a str, monospace: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+@@ -148,7 +155,7 @@ pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'sta
+ /// The first family of `list` that `installed` accepts, then of `monospace` (a list naming no installed font stays
+ /// monospaced, as terminal's `getFont` appends `monospace`), else the port's editor font.
+ fn first_installed<'a>(list: &'a str, monospace: &'a [&'a str], installed: impl Fn(&str) -> bool) -> &'a str {
+-    font_family_candidates(list, monospace).chain(monospace.iter().copied()).find(|name| installed(name)).unwrap_or(EDITOR_FONT)
++    font_family_candidates(list, monospace).chain(monospace.iter().copied()).find(|name| installed(name)).unwrap_or(DEFAULT_EDITOR_FONT)
+ }
+ 
+ fn intern(family: &str) -> &'static str {
