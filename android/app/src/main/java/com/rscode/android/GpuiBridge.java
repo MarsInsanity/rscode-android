@@ -190,6 +190,35 @@ public final class GpuiBridge {
         }
     }
 
+    /** Absolute path of the staged static git executable in nativeLibraryDir. */
+    public static String gitBin() {
+        Activity a = activity.get();
+        return a == null ? "" : a.getApplicationInfo().nativeLibraryDir + "/libgit.so";
+    }
+
+    /**
+     * Writable directory containing a `git` symlink to the executable.
+     * Executing a symlink resolves to nativeLibraryDir, where exec is allowed.
+     */
+    public static String gitBinDir() {
+        Activity a = activity.get();
+        if (a == null) return "";
+        File dir = new File(a.getFilesDir(), "git-bin");
+        if (!dir.exists() && !dir.mkdirs()) return "";
+        File link = new File(dir, "git");
+        try {
+            if (link.exists() || java.nio.file.Files.isSymbolicLink(link.toPath())) {
+                java.nio.file.Files.deleteIfExists(link.toPath());
+            }
+            java.nio.file.Files.createSymbolicLink(link.toPath(),
+                    new java.io.File(gitBin()).toPath());
+        } catch (Exception e) {
+            Log.w(TAG, "cannot create git symlink", e);
+            return "";
+        }
+        return dir.getAbsolutePath();
+    }
+
     /** The system locale as a BCP 47 tag, e.g. `en-US`, `zh-Hant-HK`. */
     public static String systemLocale() {
         return java.util.Locale.getDefault().toLanguageTag();
@@ -313,7 +342,7 @@ public final class GpuiBridge {
         final Activity a = activity.get();
         if (a == null) return "";
         final File root = new File(a.getFilesDir(), "app-root");
-        final File marker = new File(root, ".rscode-ready-10");
+        final File marker = new File(root, ".rscode-ready-12");
         if (!root.exists() && !root.mkdirs()) return "";
         if (!marker.exists()) {
             try {
@@ -352,6 +381,7 @@ public final class GpuiBridge {
             unzipAsset(a, "exthost.zip", new File(root, "out-exthost"));
             Log.i(TAG, "extension host bundle ready");
             unzipAsset(a, "node_modules.zip", new File(root, "node_modules"));
+            unzipAsset(a, "git.zip", new File(root, "git"));
             // Desktop native addons have no Android build in node_modules.zip
             // and their entry points load a .node binding at require time,
             // which would abort the extension host. Replace each entry point
@@ -401,6 +431,35 @@ public final class GpuiBridge {
                 File parent = out.getParentFile();
                 if (parent != null) parent.mkdirs();
                 if (entry.isDirectory()) continue;
+                int unixMode = 0;
+                try {
+                    java.lang.reflect.Method method =
+                            java.util.zip.ZipEntry.class.getMethod("getUnixMode");
+                    unixMode = ((Integer) method.invoke(entry)) & 0170000;
+                } catch (Exception ignored) {
+                    // Some Android runtimes hide getUnixMode; use the
+                    // helper-tree heuristic below instead.
+                }
+                boolean symlink = unixMode == 0120000
+                        || (entry.getName().startsWith("libexec/git-core/")
+                            && entry.getSize() >= 0 && entry.getSize() < 256);
+                if (symlink) {
+                    // Git's helper programs are symlinks back to the binary;
+                    // writing them as text files would break every subcommand.
+                    java.io.ByteArrayOutputStream linkBytes = new java.io.ByteArrayOutputStream();
+                    byte[] linkBuf = new byte[4096];
+                    int linkLen;
+                    while ((linkLen = in.read(linkBuf)) > 0) linkBytes.write(linkBuf, 0, linkLen);
+                    String linkTo = linkBytes.toString("UTF-8");
+                    java.nio.file.Path linkPath = out.toPath();
+                    if (java.nio.file.Files.exists(linkPath)
+                            || java.nio.file.Files.isSymbolicLink(linkPath)) {
+                        java.nio.file.Files.deleteIfExists(linkPath);
+                    }
+                    java.nio.file.Files.createSymbolicLink(linkPath,
+                            new java.io.File(linkTo).toPath());
+                    continue;
+                }
                 try (java.io.OutputStream os = new java.io.FileOutputStream(out)) {
                     int n;
                     while ((n = in.read(buf)) > 0) os.write(buf, 0, n);

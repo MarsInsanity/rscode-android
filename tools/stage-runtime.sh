@@ -46,6 +46,7 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 SKIP_NODE="false"
 SKIP_ASSETS="false"
+SKIP_GIT="false"
 DRY_RUN="false"
 STAGE_NODE_MODULES="${RSCODE_STAGE_NODE_MODULES:-1}"
 
@@ -105,6 +106,7 @@ Idempotent; --dry-run prints every copy and changes nothing.
 Options:
   --skip-node       Stage only the assets, not the Node binaries
   --skip-assets     Stage only the Node binaries, not the assets
+  --skip-git        Skip staging the aarch64 git binary and helpers
   --dry-run         Print what would be copied; create nothing
   -h, --help        Show this help
 
@@ -128,6 +130,7 @@ while [[ $# -gt 0 ]]; do
         -h|--help) usage; exit 0 ;;
         --skip-node) SKIP_NODE="true" ;;
         --skip-assets) SKIP_ASSETS="true" ;;
+        --skip-git) SKIP_GIT="true" ;;
         --dry-run) DRY_RUN="true" ;;
         *) echo "ERROR: unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -353,6 +356,19 @@ fi
 
 if [[ "$SKIP_NODE" != "true" ]]; then
     stage_node
+fi
+if [[ "$SKIP_GIT" != "true" ]]; then
+    if [[ -f "$ROOT/tools/stage-git-android.sh" ]]; then
+        if [[ "$DRY_RUN" == "true" ]]; then
+            bash "$ROOT/tools/stage-git-android.sh" --dry-run \
+                || fail "could not stage git (dry-run)"
+        else
+            bash "$ROOT/tools/stage-git-android.sh" \
+                || fail "could not stage git; see GIT-ANDROID.md for manual drop-in."
+        fi
+    else
+        say "  NOTE: tools/stage-git-android.sh not found; skipping git staging."
+    fi
 fi
 if [[ "$SKIP_ASSETS" != "true" ]]; then
     stage_assets

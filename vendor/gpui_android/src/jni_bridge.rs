@@ -286,6 +286,14 @@ impl JniBridge {
             .filter(|locale| !locale.is_empty())
     }
 
+    pub(crate) fn git_bin(&self) -> Option<String> {
+        self.static_string("gitBin").filter(|path| !path.is_empty())
+    }
+
+    pub(crate) fn git_bin_dir(&self) -> Option<String> {
+        self.static_string("gitBinDir").filter(|path| !path.is_empty())
+    }
+
     fn static_string(&self, method: &str) -> Option<String> {
         let mut guard = self.vm.attach_current_thread().ok()?;
         let env = &mut *guard;

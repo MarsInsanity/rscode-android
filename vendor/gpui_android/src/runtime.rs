@@ -179,6 +179,20 @@ fn init_storage_paths() {
             &format!("{native_library_dir}/libnode_bin.so"),
         );
     }
+
+    // The embedded git binary lives in nativeLibraryDir with an executable
+    // permission. Put a `git` symlink directory on PATH for the extension
+    // host, and point Git's helper/template/CA paths at the extracted tree.
+    if let Some(git_bin) = bridge().and_then(|bridge| bridge.git_bin()) {
+        set_env("RSCODE_GIT_BIN", &git_bin);
+    }
+    if let Some(git_bin_dir) = bridge().and_then(|bridge| bridge.git_bin_dir()) {
+        let path = std::env::var("PATH").unwrap_or_default();
+        set_env("PATH", &format!("{git_bin_dir}:{path}"));
+    }
+    set_env("GIT_EXEC_PATH", &format!("{app_root}/git/libexec/git-core"));
+    set_env("GIT_TEMPLATE_DIR", &format!("{app_root}/git/share/git-core/templates"));
+    set_env("GIT_SSL_CAINFO", &format!("{app_root}/git/share/git-minimal/curl-ca-bundle.crt"));
 }
 
 fn set_env(key: &str, value: &str) {
