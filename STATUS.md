@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-14.
+Last updated: 2026-12-15.
 
 ## Environment (verified)
 
@@ -46,13 +46,21 @@ Last updated: 2026-12-14.
 - SAF opened files now register for write-back, but the write-back is a polling
   copy on a background thread, not a completion handshake. Folder picking is
   unsupported.
-- Native-side HTTP and system locale are stubbed on Android (assumed by a new
-  patch being written).
+- Native-side HTTP and system locale use patch 0012's Java bridge
+  (`GpuiBridge.httpFetch` / `systemLocale`); on-device fetch is unverified.
 - The Android WebView host starts, page-to-native messages and virtual-host
   resource serving are wired through JNI (both exports verified in the built
-  library). Webview content itself has not been visually verified on device.
-  Range requests are not forwarded. Desktop clipboard formats are inert.
-  Terminals spawn a shell via the shim but are unverified on device.
+  library). The host page (`src/vs/workbench/contrib/webview/browser/pre` in
+  the VS Code tree) is now staged as `assets/webview-pre` and copied into the
+  app root on every launch: on a Xiaomi Pad 8 (Android 17) the Welcome page
+  walkthrough created its WebView popup and rendered the step's theme media
+  (previously every webview showed "The VS Code webview host page was not
+  found beside this build"). Virtual-host `serveResource` responses and range
+  requests are still unverified on device (range is not forwarded). Desktop
+  clipboard formats are inert.
+- Terminals open the system shell (`/system/bin/sh`) through the pure-JS
+  node-pty pipe shim; on device a prompt appears and commands run (no TTY, so
+  programs such as fastfetch/`pkg` that need a Termux environment are absent).
 - Secrets are stored in memory, not in the Android keystore.
 - No release has been built or published. Five commits are on the fork's main.
 

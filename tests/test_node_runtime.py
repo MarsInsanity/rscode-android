@@ -92,6 +92,10 @@ class NodeRuntimeTest(unittest.TestCase):
         write_file(vscode / "package.json", '{"version":"1.150.0"}\n')
         write_file(vscode / "extensions/foo/package.json", "{}\n")
         write_file(vscode / "extensions/foo/out/extension.js", "// ext\n")
+        pre = vscode / "src/vs/workbench/contrib/webview/browser/pre"
+        write_file(pre / "index.html", "<!doctype html><html><head></head></html>\n")
+        write_file(pre / "fake.html", "<!doctype html><html></html>\n")
+        write_file(pre / "service-worker.js", "// sw\n")
 
         self.stage_env = {
             "RSCODE_EXTHOST_DIR": "out-exthost",
@@ -305,6 +309,13 @@ class NodeRuntimeTest(unittest.TestCase):
         self.assertFalse((assets / "out-exthost").exists())
         self.assertTrue((assets / "product.json").is_file())
         self.assertTrue((assets / "package.json").is_file())
+        # The webview host page ships unpacked so the Java host can copy it
+        # into app-root/src/vs/workbench/contrib/webview/browser/pre.
+        self.assertEqual(
+            (assets / "webview-pre/index.html").read_text(encoding="utf-8"),
+            "<!doctype html><html><head></head></html>\n")
+        self.assertTrue((assets / "webview-pre/fake.html").is_file())
+        self.assertTrue((assets / "webview-pre/service-worker.js").is_file())
 
     def test_stage_is_idempotent_and_clears_stale_files(self):
         rc, out = self.run_stage()
@@ -312,6 +323,7 @@ class NodeRuntimeTest(unittest.TestCase):
         first = self.tree_snapshot("android/jniLibs", "android/app/src/main/assets")
         # Plant stale output where a previous stage would have left it.
         write_file(self.ws / "android/app/src/main/assets/exthost.zip", "stale\n")
+        write_file(self.ws / "android/app/src/main/assets/webview-pre/stale.js", "stale\n")
         rc, out = self.run_stage()
         self.assertEqual(rc, 0, out)
         second = self.tree_snapshot("android/jniLibs", "android/app/src/main/assets")

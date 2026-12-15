@@ -279,7 +279,7 @@ stage_assets() {
     ensure_under_root "$ASSETS_DIR"
 
     local owned d
-    for d in out-exthost node_modules extensions node_modules.zip extensions.zip themes.zip codicons.zip exthost.zip; do
+    for d in out-exthost node_modules extensions node_modules.zip extensions.zip themes.zip codicons.zip exthost.zip webview-pre; do
         if [[ "$DRY_RUN" == "true" ]]; then
             say "+ rm -rf $ASSETS_DIR/$d  # previously staged copy"
         else
@@ -291,6 +291,7 @@ stage_assets() {
         say "+ mkdir -p $ASSETS_DIR/out-exthost"
         say "+ (cd $EXTHOST_DIR && tar --exclude='./node_modules' -cf - .) | (cd $ASSETS_DIR/out-exthost && tar -xf -)"
         say "+ (cd $VSCODE_SRC_DIR/extensions && zip -qr $ASSETS_DIR/extensions.zip .)  # one APK entry, not 20k"
+        say "+ cp $VSCODE_SRC_DIR/src/vs/workbench/contrib/webview/browser/pre/* $ASSETS_DIR/webview-pre/  # webview host page"
         say "+ cp $VSCODE_SRC_DIR/product.json $ASSETS_DIR/product.json"
         if [[ -f "$VSCODE_SRC_DIR/package.json" ]]; then
             say "+ cp $VSCODE_SRC_DIR/package.json $ASSETS_DIR/package.json"
@@ -317,6 +318,19 @@ stage_assets() {
     # Codicons are needed before the first frame to draw the UI icons.
     (cd -- "$VSCODE_SRC_DIR/node_modules" && zip -qr "$ASSETS_DIR/codicons.zip" @vscode/codicons) \
         || echo "  no codicons to stage"
+    # The webview host page lives at src/vs/workbench/contrib/webview/browser/pre
+    # in the VS Code checkout and is read from that relative path under the app
+    # root. It is three small files, so it ships unpacked as assets and the
+    # Java host copies it into the app root on every launch (existing installs
+    # already have the extraction marker).
+    local webview_pre="$VSCODE_SRC_DIR/src/vs/workbench/contrib/webview/browser/pre"
+    if [[ -d "$webview_pre" ]]; then
+        mkdir -p -- "$ASSETS_DIR/webview-pre"
+        cp -f -- "$webview_pre"/* "$ASSETS_DIR/webview-pre/" \
+            || fail "could not stage the webview host page"
+    else
+        say "  WARNING: $webview_pre missing; webview panels will show the host-page-not-found page."
+    fi
     # The extension-host bundle as one archive: 14k small files as APK
     # entries slowed packaging and made first-launch extraction fragile.
     (cd -- "$EXTHOST_DIR" && zip -qr "$ASSETS_DIR/exthost.zip" . -x 'node_modules/*') \

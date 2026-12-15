@@ -366,6 +366,21 @@ public final class GpuiBridge {
         final File root = new File(a.getFilesDir(), "app-root");
         final File marker = new File(root, ".rscode-ready-12");
         if (!root.exists() && !root.mkdirs()) return "";
+        // The webview host page (src/vs/workbench/contrib/webview/browser/pre in
+        // the VS Code checkout) is three small files. Copy it on every launch
+        // rather than behind the marker, so installs that already extracted the
+        // big archives pick it up without a full re-extraction.
+        try {
+            String[] pre = a.getAssets().list("webview-pre");
+            if (pre != null) {
+                File preDir = new File(root, "src/vs/workbench/contrib/webview/browser/pre");
+                for (String name : pre) {
+                    copyAssetFile(a, "webview-pre/" + name, new File(preDir, name));
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "cannot copy webview host page", e);
+        }
         if (!marker.exists()) {
             try {
                 // Only what startup reads must be ready before GPUI begins.

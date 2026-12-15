@@ -49,6 +49,16 @@ class AndroidProjectTest(unittest.TestCase):
         self.assertIn("GpuiWebView.attach(this)", activity)
         self.assertIn("GpuiWebView.detach(this)", activity)
 
+    def test_webview_host_page_is_staged_into_the_app_root(self):
+        # The workbench reads app_root/src/vs/workbench/contrib/webview/browser/pre/index.html;
+        # stage-runtime.sh ships it as assets/webview-pre and the Java host copies it there.
+        bridge = (JAVA / "GpuiBridge.java").read_text()
+        stage = (ROOT / "tools/stage-runtime.sh").read_text()
+        self.assertIn('"webview-pre"', bridge)
+        self.assertIn("src/vs/workbench/contrib/webview/browser/pre", bridge)
+        self.assertIn("src/vs/workbench/contrib/webview/browser/pre", stage)
+        self.assertIn("webview-pre", stage)
+
     def test_java_loads_the_library(self):
         text = (JAVA / "GpuiBridge.java").read_text()
         self.assertIn('System.loadLibrary("rscode_android")', text)

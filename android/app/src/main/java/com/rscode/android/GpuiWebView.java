@@ -27,7 +27,6 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -45,11 +44,9 @@ import java.util.Map;
  * and layout must happen on the thread that owns the activity window.
  *
  * The activity is registered explicitly with {@link #attach(Activity)}
- * (lead wiring: call it next to {@code GpuiBridge.attach} in
- * {@code GpuiActivity.onCreate}, and {@link #detach(Activity)} in
- * {@code onDestroy}). Until that wiring lands, {@link #activity()} falls
- * back to reading the activity {@code GpuiBridge} already tracks, so the
- * bridge works without it; see WEBVIEW-ANDROID.md.
+ * (called next to {@code GpuiBridge.attach} in {@code GpuiActivity.onCreate},
+ * and {@link #detach(Activity)} in {@code onDestroy});
+ * see WEBVIEW-ANDROID.md.
  */
 public final class GpuiWebView {
     private static final String TAG = "GpuiWebView";
@@ -75,24 +72,7 @@ public final class GpuiWebView {
     }
 
     private static Activity activity() {
-        Activity activity = activityRef.get();
-        if (activity != null) return activity;
-        // Fallback until GpuiActivity registers this host (WEBVIEW-ANDROID.md):
-        // GpuiBridge already holds the activity in a private static field.
-        // Named reflectively so this file compiles on its own against
-        // android.jar and stays decoupled from GpuiBridge's internals.
-        try {
-            Field field = Class.forName("com.rscode.android.GpuiBridge").getDeclaredField("activity");
-            field.setAccessible(true);
-            Object value = field.get(null);
-            if (value instanceof WeakReference) {
-                Object referent = ((WeakReference<?>) value).get();
-                if (referent instanceof Activity) return (Activity) referent;
-            }
-        } catch (ReflectiveOperationException | SecurityException e) {
-            Log.w(TAG, "no activity registered and GpuiBridge fallback failed", e);
-        }
-        return null;
+        return activityRef.get();
     }
 
     // ---- Page -> native ---------------------------------------------------

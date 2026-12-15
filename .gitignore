@@ -19,6 +19,7 @@
 /android/app/src/main/assets/out-exthost/
 /android/app/src/main/assets/node_modules/
 /android/app/src/main/assets/extensions/
+/android/app/src/main/assets/webview-pre/
 /android/app/src/main/assets/product.json
 /android/app/src/main/assets/package.json
 /android/app/src/main/assets/*.zip
