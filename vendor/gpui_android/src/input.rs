@@ -260,6 +260,18 @@ fn translate_key(
 
     let typed = resolve_character(platform, key, state);
     let Some(keystroke) = keyboard::keystroke_for(key.key_code(), meta, typed) else {
+        // Printable-looking keys that resolve to nothing are the symptom of a
+        // broken character map; name the keycode so logcat shows why.
+        if matches!(key.action(), KeyAction::Down)
+            && fallback_char(key.key_code(), meta).is_some()
+        {
+            log::warn!(
+                "gpui_android: no character for keycode {:?} (meta {:#x}, device {})",
+                key.key_code(),
+                meta.0,
+                key.device_id()
+            );
+        }
         return out;
     };
 
