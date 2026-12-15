@@ -195,37 +195,37 @@ fn translate_pointer(
                 },
             )));
         }
-        // Some mice report Down/Up rather than ButtonPress/ButtonRelease.
+        // Some pointers report one press twice: a touchpad tap on Android
+        // delivers Down, ButtonPress, ButtonRelease and Up for a single click.
+        // Keep the first press and the first release only; the second down
+        // would count as a second click (a menu would open and close at once).
         MotionAction::Down | MotionAction::ButtonPress => {
-            // AMotionEvent_getActionButton is API 33; button_state is older
-            // and works on our API 31 target device.
-            let button = mouse_button_from_state(motion.button_state())
-                .or(state.pressed_button)
-                .unwrap_or(MouseButton::Left);
-            state.pressed_button = Some(button);
-            events.push(WindowInput::Input(PlatformInput::MouseDown(
-                MouseDownEvent {
+            if state.pressed_button.is_none() {
+                let button = mouse_button_from_state(motion.button_state())
+                    .unwrap_or(MouseButton::Left);
+                state.pressed_button = Some(button);
+                events.push(WindowInput::Input(PlatformInput::MouseDown(
+                    MouseDownEvent {
+                        button,
+                        position,
+                        modifiers: state.modifiers,
+                        // Android's click-count API is JVM-only; GPUI's touch
+                        // recognizers handle double taps on their own.
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                )));
+            }
+        }
+        MotionAction::Up | MotionAction::ButtonRelease => {
+            if let Some(button) = state.pressed_button.take() {
+                events.push(WindowInput::Input(PlatformInput::MouseUp(MouseUpEvent {
                     button,
                     position,
                     modifiers: state.modifiers,
-                    // Android's click-count API is JVM-only; GPUI's touch
-                    // recognizers handle double taps on their own.
                     click_count: 1,
-                    first_mouse: false,
-                },
-            )));
-        }
-        MotionAction::Up | MotionAction::ButtonRelease => {
-            let button = state.pressed_button
-                .or_else(|| mouse_button_from_state(motion.button_state()))
-                .unwrap_or(MouseButton::Left);
-            state.pressed_button = None;
-            events.push(WindowInput::Input(PlatformInput::MouseUp(MouseUpEvent {
-                button,
-                position,
-                modifiers: state.modifiers,
-                click_count: 1,
-            })));
+                })));
+            }
         }
         MotionAction::Scroll => {
             let h = pointer.axis_value(Axis::Hscroll);
@@ -250,10 +250,6 @@ fn translate_key(
     platform: &AndroidPlatformInner,
     state: &mut InputState,
 ) -> Vec<WindowInput> {
-    // Temporary diagnostics for keystroke lag: warns when one key's
-    // translation costs more than a frame. Remove once the slow stage is
-    // identified (see STATUS).
-    let start = std::time::Instant::now();
     let mut out = Vec::new();
     let meta = key.meta_state();
     sync_modifiers(meta, state, &mut out);
@@ -263,7 +259,6 @@ fn translate_key(
     }
 
     let typed = resolve_character(platform, key, state);
-    let resolve_us = start.elapsed().as_micros();
     let Some(keystroke) = keyboard::keystroke_for(key.key_code(), meta, typed) else {
         // Printable-looking keys that resolve to nothing are the symptom of a
         // broken character map; name the keycode so logcat shows why.
@@ -297,16 +292,6 @@ fn translate_key(
         }))),
         // `Multiple` repeats are reported as Down events with repeat_count > 0.
         _ => {}
-    }
-    let total_us = start.elapsed().as_micros();
-    if total_us > 25_000 {
-        log::warn!(
-            "gpui_android: slow key {:?} {:?}: translate {}us total (resolve {}us)",
-            key.action(),
-            key.key_code(),
-            total_us,
-            resolve_us
-        );
     }
     out
 }
