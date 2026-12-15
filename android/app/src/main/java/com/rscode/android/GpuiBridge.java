@@ -272,11 +272,24 @@ public final class GpuiBridge {
             Activity a = activity.get();
             if (a == null) return;
             InputMethodManager imm = (InputMethodManager) a.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm == null) return;
+            // The NativeActivity window rarely has a focused view of its own
+            // (taps go to the native surface, not an Android view), so fall
+            // back to the IME-owned view. Without this, showSoftInput gets a
+            // null focus and silently does nothing.
             View focus = a.getCurrentFocus();
-            if (imm == null || focus == null) return;
+            if (focus == null) focus = GpuiActivity.inputView();
+            if (focus == null) return;
             focus.setFocusable(true);
+            focus.setFocusableInTouchMode(true);
             focus.requestFocus();
-            imm.showSoftInput(focus, hints);
+            final View target = focus;
+            if (!imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)) {
+                // Some keyboards ignore an implicit request when no hardware
+                // keyboard state changed; force it on a retry.
+                target.postDelayed(() ->
+                        imm.showSoftInput(target, InputMethodManager.SHOW_FORCED), 100);
+            }
         });
     }
 
@@ -286,6 +299,7 @@ public final class GpuiBridge {
             if (a == null) return;
             InputMethodManager imm = (InputMethodManager) a.getSystemService(Context.INPUT_METHOD_SERVICE);
             View focus = a.getCurrentFocus();
+            if (focus == null) focus = GpuiActivity.inputView();
             if (imm != null && focus != null) imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
         });
     }

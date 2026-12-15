@@ -482,10 +482,30 @@ impl AndroidWindowShared {
         }
 
         let mut callback = self.callbacks.borrow_mut().input.take();
-        if let Some(callback) = callback.as_mut() {
-            let _ = callback(input);
-        }
+        let propagate = match callback.as_mut() {
+            Some(callback) => callback(input.clone()).propagate,
+            None => true,
+        };
         self.callbacks.borrow_mut().input = callback;
+
+        // Typed characters. As on X11 and Wayland, the app's key handling runs
+        // first; if it leaves the event propagating and only Shift is held,
+        // the character goes to the focused text field. Without this, every
+        // printable key is dropped: RSCode resolves keys itself and never asks
+        // GPUI to type them.
+        if propagate {
+            if let PlatformInput::KeyDown(event) = &input {
+                if event.keystroke.modifiers.is_subset_of(&Modifiers::shift()) {
+                    if let Some(key_char) = event.keystroke.key_char.as_ref() {
+                        let handler = self.state.borrow_mut().input_handler.take();
+                        if let Some(mut handler) = handler {
+                            handler.replace_text_in_range(None, key_char);
+                            self.state.borrow_mut().input_handler = Some(handler);
+                        }
+                    }
+                }
+            }
+        }
 
         // Input almost always invalidates the frame.
         self.request_frame_from_platform();

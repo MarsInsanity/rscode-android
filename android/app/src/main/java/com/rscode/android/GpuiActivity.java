@@ -23,6 +23,13 @@ import android.view.inputmethod.InputConnection;
 public class GpuiActivity extends NativeActivity {
     private static final String TAG = "GpuiActivity";
     private GpuiInputView inputView;
+    private static java.lang.ref.WeakReference<View> inputViewRef =
+            new java.lang.ref.WeakReference<>(null);
+
+    /** The IME-owned view, for GpuiBridge.showIme when nothing has focus. */
+    static View inputView() {
+        return inputViewRef.get();
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -40,7 +47,27 @@ public class GpuiActivity extends NativeActivity {
         inputView = new GpuiInputView(this);
         addContentView(inputView, new ViewGroup.LayoutParams(1, 1));
         inputView.requestFocus();
+        inputViewRef = new java.lang.ref.WeakReference<>(inputView);
         Log.i(TAG, "created; native library rscode_android loaded by NativeActivity");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Detaching a physical keyboard, returning from the SAF picker, or
+        // any config change can drop view focus. Without a focused view the
+        // IME has no InputConnection to talk to, so the keyboard never pops.
+        View v = inputView;
+        if (v != null) v.requestFocus();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            View v = inputView;
+            if (v != null) v.requestFocus();
+        }
     }
 
     @Override
