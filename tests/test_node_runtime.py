@@ -219,11 +219,17 @@ class NodeRuntimeTest(unittest.TestCase):
         rc, out = self.run_fetch("--manual", extra_env={"ANDROID_HOME": "sdk"})
         self.assertEqual(rc, 0, out)
         version_dir = self.ws / f".cache/node-android/{PINNED_VERSION}"
-        # The stale cached copy (from setUp) is replaced by NDK 27's, not
-        # kept and not replaced by the alphabetically earlier NDK 25.
-        self.assertEqual((version_dir / "libc++_shared.so").read_text(),
-                         "ndk27-libc++\n")
-        self.assertIn("27.2.12479018", (version_dir / "libc++_shared.source").read_text())
+        # The stale cached copy (from setUp) is replaced by the pinned NDK's
+        # copy, never kept. Which NDK wins depends on the host, so compare
+        # against the source the script recorded instead of assuming one.
+        chosen = (version_dir / "libc++_shared.source").read_text().strip()
+        self.assertIn("27.2.12479018", chosen)
+        chosen_path = Path(chosen)
+        if not chosen_path.is_absolute():
+            chosen_path = self.ws / chosen_path
+        self.assertEqual((version_dir / "libc++_shared.so").read_bytes(),
+                         chosen_path.read_bytes())
+        self.assertNotIn(b"manual-libc++", (version_dir / "libc++_shared.so").read_bytes())
 
     def test_stage_bakes_java_shims_into_node_modules_zip(self):
         import zipfile
