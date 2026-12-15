@@ -25,6 +25,11 @@ Last updated: 2026-12-14.
   its contents. Typing through the Android soft keyboard inserted text, and
   File > Save wrote the edit back to the document URI on device storage.
 - A hardware mouse click opened the File menu, so mouse input reaches GPUI.
+- A pinned static aarch64 git is staged and used: the git extension activates
+  on device without "Git installation not found" and the staged executable is
+  launched. The terminal shim now spawns a real shell under host Node; it has
+  not been exercised on device because app shortcuts cannot be injected with
+  adb without Android intercepting them.
 - All 34 Python tests pass; a clean rebuild from patches to APK succeeds.
 
 ## Known gaps
@@ -39,8 +44,11 @@ Last updated: 2026-12-14.
   unsupported.
 - Native-side HTTP and system locale are stubbed on Android (assumed by a new
   patch being written).
-- Webviews, terminals and desktop clipboard formats are inert stubs.
-- No release has been built or published.
+- Webviews and desktop clipboard formats are still inert stubs; extensions
+  that need a webview (for example Markdown preview) will not render their
+  content. Terminals spawn a shell via the shim but are unverified on device.
+- Secrets are stored in memory, not in the Android keystore.
+- No release has been built or published. Five commits are on the fork's main.
 
 ## Commits
 
