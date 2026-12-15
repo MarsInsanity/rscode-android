@@ -37,8 +37,12 @@ Last updated: 2026-12-14.
 - First launch extracts about 1.1 GB of staged archives and can take minutes;
   the extension host can start before extraction finishes. Only themes and
   codicons are synchronous.
-- Built-in extensions were compiled on this machine; the CI workflow still
-  needs a full dependency-install and compile step.
+- The Android app hosts one window per activity: File > New Window is refused
+  rather than breaking the visible window.
+- Android 15+ forces edge-to-edge; the theme opts out until the workbench pads
+  for window insets itself.
+- Built-in extensions were compiled in CI; the workflow installs dependencies
+  and compiles them inside the harness.
 - SAF opened files now register for write-back, but the write-back is a polling
   copy on a background thread, not a completion handshake. Folder picking is
   unsupported.
