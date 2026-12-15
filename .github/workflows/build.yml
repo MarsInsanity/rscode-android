@@ -59,9 +59,14 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default `tools` package was removed from the SDK
+          # repository, which fails the whole step; request only platform-tools.
+          packages: platform-tools
 
       - name: Install Android SDK components
         run: |
+          yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
 
