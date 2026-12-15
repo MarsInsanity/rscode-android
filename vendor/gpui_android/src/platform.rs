@@ -642,6 +642,12 @@ impl Platform for AndroidPlatform {
         handle: AnyWindowHandle,
         options: WindowParams,
     ) -> Result<Box<dyn gpui::PlatformWindow>> {
+        // One NativeActivity owns one surface. A second window (File > New
+        // Window) would overwrite the first window's shared state and leave
+        // the visible one without a renderer, so refuse it before that.
+        if self.inner.window.borrow().is_some() {
+            anyhow::bail!("Android hosts one window per activity");
+        }
         self.inner.ensure_surface();
         let window = AndroidWindow::new(self.inner.clone(), handle, options)?;
         *self.inner.window.borrow_mut() = Some(window.shared());
