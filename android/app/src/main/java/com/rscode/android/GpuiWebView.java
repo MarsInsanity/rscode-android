@@ -3,8 +3,10 @@ package com.rscode.android;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -20,12 +22,14 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.PopupWindow;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -105,6 +109,33 @@ public final class GpuiWebView {
      */
     public static native void webviewMessage(int id, String message);
 
+    /**
+     * Answers one http/https subresource request from the Rust
+     * {@code Resources::serve} (the virtual hosts the host page and extension
+     * resources load under), called only from
+     * {@code WebViewClient.shouldInterceptRequest}. Returns a JSON envelope
+     * {@code {"status":int,"headers":[[name,value],...],"body":"<base64>"}},
+     * or {@code null} to let the request go to the network as usual (any
+     * other host, an unknown webview id, or a bad URL). The native side
+     * blocks (bounded) waiting for the answer, which is safe only because
+     * {@code shouldInterceptRequest} runs on a WebView worker thread, never
+     * the UI thread; never call this from a UI-thread entry point.
+     */
+    public static native String serveResource(int id, String url, String method);
+
+    /** The standard reason phrase for a status the native side answers with. */
+    private static String reasonPhrase(int status) {
+        switch (status) {
+            case 200: return "OK";
+            case 206: return "Partial Content";
+            case 401: return "Unauthorized";
+            case 403: return "Forbidden";
+            case 404: return "Not Found";
+            case 405: return "Method Not Allowed";
+            default: return "Unknown";
+        }
+    }
+
     /** The object exposed to page JavaScript as {@code vscodeWebviewHost}. */
     private static final class Bridge {
         private final int id;
@@ -165,7 +196,7 @@ public final class GpuiWebView {
         });
     }
 
-    /** Loads {@code url} directly; for a future intercepted virtual host. */
+    /** Loads {@code url} directly; subresources go through {@link #serveResource}. */
     public static void loadUrl(int id, String url) {
         UI.post(() -> {
             Page page = pages.get(id);
@@ -314,15 +345,69 @@ public final class GpuiWebView {
 
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    String scheme = request.getUrl().getScheme();
+                    Uri url = request.getUrl();
+                    if (url == null) return null;
+                    String scheme = url.getScheme();
                     if ("file".equals(scheme) || "content".equals(scheme)) {
                         return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
                                 java.util.Collections.emptyMap(),
                                 new ByteArrayInputStream(new byte[0]));
                     }
-                    // Null: http/https (and the future virtual hosts) go to the
-                    // network or the lead's interception, never to local files.
-                    return null;
+                    if (!"http".equals(scheme) && !"https".equals(scheme)) return null;
+                    // Virtual-host serving: this callback runs on a WebView
+                    // worker thread (documented Android threading for
+                    // shouldInterceptRequest), never the UI thread, so the
+                    // blocking bounded JNI call below is acceptable here; it
+                    // must never be posted to or called from the UI handler.
+                    // A null envelope (other hosts, unknown id, bad URL, or a
+                    // native failure) falls through to the network as before.
+                    String envelope;
+                    try {
+                        envelope = serveResource(id, url.toString(), request.getMethod());
+                    } catch (UnsatisfiedLinkError | RuntimeException e) {
+                        Log.w(TAG, "serveResource failed for " + url + "; going to the network", e);
+                        return null;
+                    }
+                    if (envelope == null) return null;
+                    try {
+                        JSONObject json = new JSONObject(envelope);
+                        int status = json.optInt("status", -1);
+                        if (status < 100 || status > 599) {
+                            Log.w(TAG, "serveResource envelope for " + url + " has no usable status");
+                            return null;
+                        }
+                        Map<String, String> headers = new HashMap<>();
+                        String mime = null;
+                        JSONArray headerPairs = json.optJSONArray("headers");
+                        if (headerPairs != null) {
+                            for (int i = 0; i < headerPairs.length(); i++) {
+                                JSONArray pair = headerPairs.optJSONArray(i);
+                                if (pair == null || pair.length() < 2) continue;
+                                String name = pair.optString(0, "").trim();
+                                String value = pair.optString(1, "");
+                                if (name.isEmpty()) continue;
+                                // Content-Type becomes the response's MIME
+                                // type below, not a duplicate header entry.
+                                if ("Content-Type".equalsIgnoreCase(name)) mime = value;
+                                else headers.put(name, value);
+                            }
+                        }
+                        // MIME from the Content-Type header (before any
+                        // parameters), with a non-sniffing safe default.
+                        String mimeType = "application/octet-stream";
+                        if (mime != null) {
+                            int parameter = mime.indexOf(';');
+                            String main = (parameter >= 0 ? mime.substring(0, parameter) : mime)
+                                    .trim().toLowerCase(Locale.ROOT);
+                            if (main.contains("/")) mimeType = main;
+                        }
+                        byte[] body = Base64.decode(json.optString("body", ""), Base64.DEFAULT);
+                        return new WebResourceResponse(mimeType, "UTF-8", status,
+                                reasonPhrase(status), headers, new ByteArrayInputStream(body));
+                    } catch (Exception e) {
+                        Log.w(TAG, "unusable serveResource envelope for " + url + "; going to the network", e);
+                        return null;
+                    }
                 }
 
                 @Override

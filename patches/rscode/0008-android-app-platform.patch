@@ -375,14 +375,93 @@ index f4e8f15..ab36cb4 100644
  [target.'cfg(not(target_os = "android"))'.dependencies]
  # gpui_platform has no Android backend; gpui_android supplies it there.
 diff --git a/native/crates/app/src/webview/android.rs b/native/crates/app/src/webview/android.rs
-index 9e91643..4ab8541 100644
+index 9e91643..5a59421 100644
 --- a/native/crates/app/src/webview/android.rs
 +++ b/native/crates/app/src/webview/android.rs
-@@ -1,83 +1,451 @@
+@@ -1,83 +1,601 @@
 -//! Android has no native webview in this patch set: the Rust backend in `vendor/gpui_android`
 -//! owns the platform side and the Java host renders the workbench. These stubs keep the shared
 -//! webview code compiling without any Java/JNI calls here. `supported()` is always false, so
 -//! workbench panels never create a webview and use their ordinary editors instead.
+-
+-use std::rc::Rc;
+-
+-use gpui::{App, Bounds, Pixels, Window};
+-
+-use super::{Resources, Webview};
+-
+-/// `objc2::rc::Retained` on macOS; an ordinary reference-counted pointer is enough for the inert views here.
+-pub type Retained<T> = Rc<T>;
+-
+-/// The placeholder native view. No view is ever created on Android (`supported()` is false).
+-#[derive(Clone)]
+-pub struct View;
+-
+-/// The placeholder native view owner. Every operation is a no-op: there is no view to message or place.
+-pub(super) struct Native;
+-
+-impl Native {
+-    pub(super) fn new(_window: &Window, _resources: Rc<Resources>, _url: String) -> Self {
+-        Native
+-    }
+-
+-    pub(super) fn view(&self) -> View {
+-        View
+-    }
+-
+-    pub(super) fn hide(&self) {}
+-
+-    pub(super) fn take_keyboard(&self) {}
+-
+-    pub(super) fn release_keyboard(&self) {}
+-
+-    pub(super) fn has_keyboard(&self) -> bool {
+-        false
+-    }
+-
+-    pub(super) fn edit_command(&self, _command: &str) {}
+-
+-    pub(super) fn open_inspector(&self) {}
+-
+-    pub(super) fn evaluate(&self, _script: &str) {}
+-}
+-
+-/// Webviews are unsupported on Android in this patch set.
+-pub fn supported() -> bool {
+-    false
+-}
+-
+-/// Nothing to place: `supported()` keeps webviews from ever being created on Android.
+-pub fn place(_view: &View, _window: &Window, _bounds: Bounds<Pixels>, _cx: &mut App) {}
+-
+-/// A no-op stand-in for the macOS/GTK clipping view used by editor insets and notebooks.
+-pub struct ClipView;
+-
+-impl ClipView {
+-    pub fn new(_window: &Window, _webview: &Webview) -> Retained<Self> {
+-        Rc::new(ClipView)
+-    }
+-
+-    pub fn hide(&self) {}
+-
+-    pub fn remove(&self) {}
+-
+-    #[allow(clippy::too_many_arguments, reason = "matches the platform ClipView::place surface")]
+-    pub fn place(
+-        &self,
+-        _view: &View,
+-        _window: &Window,
+-        _bounds: Bounds<Pixels>,
+-        _frame: Bounds<Pixels>,
+-        _hit_rects: Vec<Bounds<Pixels>>,
+-        _hole: Option<Bounds<Pixels>>,
+-        _cx: &mut App,
+-    ) {
+-    }
+-}
+-
+-// `dispatch_page_keystroke` is defined in webview.rs for every non-Linux target, Android included;
+-// no re-export is needed here.
 +//! platform/webview on Android: a WebView in a PopupWindow owned by the Java host
 +//! (`com.rscode.android.GpuiWebView` in android/app), driven through JNI statics from here.
 +//! GPUI paints the workbench around the webview on its ANativeWindow surface; the popup floats over the
@@ -392,33 +471,31 @@ index 9e91643..4ab8541 100644
 +//! `vscodeWebviewHost` interface object. Page messages come back through the `webviewMessage` JNI export
 +//! below (Java declares it in `GpuiWebView`), which routes by webview id to `Resources::receive` exactly as
 +//! the macOS/Linux/Windows message handlers do. Virtual-host resource serving (`shouldInterceptRequest`)
-+//! is not wired yet; WEBVIEW-ANDROID.md at the port root documents why and the exact Java-side step.
- 
++//! runs through the `serveResource` JNI export below: the Java host calls it on its WebView worker thread
++//! for every http/https subresource, and it answers from `Resources::serve` (host page files and
++//! contained extension resources) or returns null so other hosts go to the network.
++
 +use std::cell::Cell;
 +use std::collections::HashMap;
- use std::rc::Rc;
-+use std::sync::{Mutex, OnceLock};
++use std::rc::Rc;
++use std::sync::{Mutex, OnceLock, mpsc};
 +use std::sync::atomic::{AtomicI32, Ordering};
- 
--use gpui::{App, Bounds, Pixels, Window};
++use std::time::Duration;
++
 +use anyhow::{Context, Result};
++use base64::{Engine as _, engine::general_purpose::STANDARD};
 +use gpui::{App, Bounds, Pixels, Window, point};
 +use jni::{
 +    JNIEnv, JavaVM,
 +    objects::{JClass, JObject, JString, JValue},
-+    sys::jint,
++    sys::{jint, jstring},
 +};
- 
--use super::{Resources, Webview};
-+use super::{BRIDGE_SCRIPT, Resources, Webview};
- 
--/// `objc2::rc::Retained` on macOS; an ordinary reference-counted pointer is enough for the inert views here.
++
++use super::{BRIDGE_SCRIPT, HOST_SITE, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain};
++
 +/// `objc2::rc::Retained` on macOS; here an ordinary reference-counted pointer, as the stub had it.
- pub type Retained<T> = Rc<T>;
- 
--/// The placeholder native view. No view is ever created on Android (`supported()` is false).
--#[derive(Clone)]
--pub struct View;
++pub type Retained<T> = Rc<T>;
++
 +/// The Java webview's handle: the integer id its statics and bridge object carry. The popup and WebView
 +/// themselves live on the Android UI thread in `GpuiWebView`.
 +#[derive(Clone, Copy)]
@@ -428,9 +505,7 @@ index 9e91643..4ab8541 100644
 +
 +static NEXT_ID: AtomicI32 = AtomicI32::new(1);
 +static SUPPORTED: OnceLock<bool> = OnceLock::new();
- 
--/// The placeholder native view owner. Every operation is a no-op: there is no view to message or place.
--pub(super) struct Native;
++
 +/// A webview whose native side is one `GpuiWebView` page, created hidden and shown by `place`.
 +pub(super) struct Native {
 +    id: i32,
@@ -440,10 +515,8 @@ index 9e91643..4ab8541 100644
 +    resources: Rc<Resources>,
 +    keyboard: Cell<bool>,
 +}
- 
- impl Native {
--    pub(super) fn new(_window: &Window, _resources: Rc<Resources>, _url: String) -> Self {
--        Native
++
++impl Native {
 +    pub(super) fn new(_window: &Window, resources: Rc<Resources>, url: String) -> Self {
 +        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
 +        let html = host_html(&resources, &url);
@@ -451,19 +524,17 @@ index 9e91643..4ab8541 100644
 +        let _ = java_load_html(id, &html, &url);
 +        register_resources(id, &resources);
 +        Native { id, resources, keyboard: Cell::new(false) }
-     }
- 
-     pub(super) fn view(&self) -> View {
--        View
++    }
++
++    pub(super) fn view(&self) -> View {
 +        View { id: self.id }
 +    }
 +
 +    pub(super) fn hide(&self) {
 +        self.keyboard.set(false);
 +        let _ = java_hide(self.id);
-     }
- 
--    pub(super) fn hide(&self) {}
++    }
++
 +    /// The WebView's own editing commands, run as `document.execCommand`, as WebView2's Chromium runs them
 +    /// (webview.rs only routes other platforms here; undo/redo go through the same deprecated API Chromium
 +    /// still answers).
@@ -474,39 +545,32 @@ index 9e91643..4ab8541 100644
 +        let script = format!("document.execCommand({})", serde_json::to_string(command).expect("a string serializes"));
 +        self.evaluate(&script);
 +    }
- 
--    pub(super) fn take_keyboard(&self) {}
++
 +    /// Gives the popup the keyboard: Java makes it focusable and focuses the WebView (which owns the IME
 +    /// connection while focused). `has_keyboard` reports this flag, not Android's focus state (unverified).
 +    pub(super) fn take_keyboard(&self) {
 +        self.keyboard.set(true);
 +        let _ = java_set_focus(self.id, true);
 +    }
- 
--    pub(super) fn release_keyboard(&self) {}
++
 +    pub(super) fn release_keyboard(&self) {
 +        self.keyboard.set(false);
 +        let _ = java_set_focus(self.id, false);
 +    }
- 
-     pub(super) fn has_keyboard(&self) -> bool {
--        false
++
++    pub(super) fn has_keyboard(&self) -> bool {
 +        self.keyboard.get()
-     }
- 
--    pub(super) fn edit_command(&self, _command: &str) {}
--
++    }
++
 +    /// Android has no public API to open a WebView inspector from the app; `chrome://inspect` over USB
 +    /// (`WebView.setWebContentsDebuggingEnabled`) is the remaining step, so this stays a no-op.
-     pub(super) fn open_inspector(&self) {}
- 
--    pub(super) fn evaluate(&self, _script: &str) {}
++    pub(super) fn open_inspector(&self) {}
++
 +    pub(super) fn evaluate(&self, script: &str) {
 +        let _ = java_evaluate(self.id, script);
 +    }
- }
- 
--/// Webviews are unsupported on Android in this patch set.
++}
++
 +impl Drop for Native {
 +    fn drop(&mut self) {
 +        unregister_resources(self.id);
@@ -517,13 +581,10 @@ index 9e91643..4ab8541 100644
 +/// Webviews are supported exactly when the Java host class loads through the app class loader: an APK
 +/// built without `GpuiWebView`, or a process with no Android runtime (unit tests), reports false and the
 +/// workbench keeps its ordinary editors, as the stub did.
- pub fn supported() -> bool {
--    false
++pub fn supported() -> bool {
 +    *SUPPORTED.get_or_init(|| with_jni(|_, _| Ok(())).is_ok())
- }
- 
--/// Nothing to place: `supported()` keeps webviews from ever being created on Android.
--pub fn place(_view: &View, _window: &Window, _bounds: Bounds<Pixels>, _cx: &mut App) {}
++}
++
 +/// Shows `view` over `bounds`, in GPUI window coordinates converted to device pixels for the popup.
 +pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut App) {
 +    let scale = window.scale_factor();
@@ -531,9 +592,7 @@ index 9e91643..4ab8541 100644
 +    let (width, height) = (device(bounds.size.width, scale), device(bounds.size.height, scale));
 +    let _ = java_set_bounds(view.id, x, y, width, height, x, y, width, height);
 +}
- 
--/// A no-op stand-in for the macOS/GTK clipping view used by editor insets and notebooks.
--pub struct ClipView;
++
 +/// The notebook's back layer webview lies behind the cells upstream; GPUI cannot clip a PopupWindow the way
 +/// macOS clips a subview, so this shows the webview's frame cropped to the clip bounds (the Java popup covers
 +/// only the clip, the WebView keeps the frame's size offset inside it). Hit rects and the hole are not honored
@@ -541,43 +600,34 @@ index 9e91643..4ab8541 100644
 +pub struct ClipView {
 +    view: View,
 +}
- 
- impl ClipView {
--    pub fn new(_window: &Window, _webview: &Webview) -> Retained<Self> {
--        Rc::new(ClipView)
++
++impl ClipView {
 +    pub fn new(_window: &Window, webview: &Webview) -> Retained<Self> {
 +        Rc::new(ClipView { view: webview.view() })
-     }
- 
--    pub fn hide(&self) {}
++    }
++
 +    pub fn hide(&self) {
 +        let _ = java_hide(self.view.id);
 +    }
- 
--    pub fn remove(&self) {}
++
 +    /// There is no clip parent to detach from on Android: hiding is the detach, and the page is destroyed
 +    /// when its `Webview` (and this clip) drop.
 +    pub fn remove(&self) {
 +        let _ = java_hide(self.view.id);
 +    }
- 
--    #[allow(clippy::too_many_arguments, reason = "matches the platform ClipView::place surface")]
++
 +    /// Shows the webview at `webview_frame` (relative to the clip's origin, as hit rects are) cropped to
 +    /// `bounds`, all in GPUI window coordinates.
-     pub fn place(
-         &self,
--        _view: &View,
--        _window: &Window,
--        _bounds: Bounds<Pixels>,
--        _frame: Bounds<Pixels>,
++    pub fn place(
++        &self,
 +        view: &View,
 +        window: &Window,
 +        bounds: Bounds<Pixels>,
 +        webview_frame: Bounds<Pixels>,
-         _hit_rects: Vec<Bounds<Pixels>>,
-         _hole: Option<Bounds<Pixels>>,
-         _cx: &mut App,
-     ) {
++        _hit_rects: Vec<Bounds<Pixels>>,
++        _hole: Option<Bounds<Pixels>>,
++        _cx: &mut App,
++    ) {
 +        let absolute = Bounds::new(point(bounds.origin.x + webview_frame.origin.x, bounds.origin.y + webview_frame.origin.y), webview_frame.size);
 +        let clip = bounds.intersect(&absolute);
 +        if clip.is_empty() {
@@ -628,17 +678,23 @@ index 9e91643..4ab8541 100644
 +    (f32::from(pixels) * scale).round() as i32
 +}
 +
-+// ---- Page -> native: the `webviewMessage` JNI export and its registry ----------------------------------
++// ---- Page <-> native: the `webviewMessage`/`serveResource` JNI exports and their registry --------------
 +
 +/// Webview id -> the `Resources` its page messages go to, registered in `Native::new` and removed in its
 +/// `Drop`. The map is only ever accessed under its mutex.
 +struct ResourcesRegistry(Mutex<HashMap<i32, Rc<Resources>>>);
 +
-+// SAFETY: the values are only cloned out while the mutex is held, so `receive_message` runs `receive` on a
-+// live `Resources` (kept alive by its own clone) even if the owning `Native` drops concurrently; dropping
-+// waits for registration removal under the same mutex. `Resources::receive` only reads the immutable `id`
-+// and sends on the futures unbounded sender (internally synchronized), never touching the `roots` RefCell.
-+// Events built by `host_message` carry `read: None`, so no non-`Send` payload crosses threads in practice.
++// SAFETY: the values are only cloned out while the mutex is held, so `receive_message` and
++// `serve_resource` run on a live `Resources` (kept alive by its own clone) even if the owning `Native`
++// drops concurrently; dropping waits for registration removal under the same mutex.
++// `Resources::receive` only reads the immutable `id` and sends on the futures unbounded sender
++// (internally synchronized), never touching the `roots` RefCell. `Resources::serve` reads the
++// immutable `pre_dir`, briefly borrows `roots` for resource hosts, and hands `respond` (an `mpsc`
++// sender) to the workbench through its event channel; the only concurrent `roots` writer is the brief
++// `set_local_resource_roots` on the GPUI thread, and a conflicting borrow panics into the
++// `catch_unwind` at the JNI boundary below rather than unwinding across it. Events built by
++// `host_message` carry `read: None`; a `load-resource` event's `respond` is the `mpsc` closure under
++// `serve_resource`, whose `Response` payload is `Send`.
 +unsafe impl Send for ResourcesRegistry {}
 +unsafe impl Sync for ResourcesRegistry {}
 +
@@ -658,14 +714,17 @@ index 9e91643..4ab8541 100644
 +    map.remove(&id);
 +}
 +
++/// Clones webview `id`'s `Resources` out of the registry, recovering a poisoned lock; `None` for an
++/// unknown or already-destroyed id.
++fn resources_for(id: i32) -> Option<Rc<Resources>> {
++    let map = registry().0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    map.get(&id).cloned()
++}
++
 +/// Routes one page message to its webview's `Resources::receive`; an unknown or already-destroyed id drops
 +/// it. A poisoned registry (a panicked registrar) is recovered rather than propagated across JNI.
 +fn receive_message(id: i32, text: &str) {
-+    let resources = {
-+        let map = registry().0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-+        map.get(&id).cloned()
-+    };
-+    if let Some(resources) = resources {
++    if let Some(resources) = resources_for(id) {
 +        resources.receive(text);
 +    }
 +}
@@ -685,6 +744,101 @@ index 9e91643..4ab8541 100644
 +        let message: String = message.into();
 +        receive_message(id, &message);
 +    }));
++}
++
++/// How long `serveResource` waits for the workbench to answer a non-`file` resource read before
++/// answering 404 itself: the caller is a WebView worker thread, so a few seconds is safe, and an
++/// unbounded wait would stall that webview's loading forever if the read is dropped unanswered.
++const SERVE_TIMEOUT: Duration = Duration::from_secs(5);
++
++/// The lowercase host and the percent-decoded path and query of an `https` URL, parsed by hand as
++/// `https_url_parts` does on Windows (it is `cfg(any(windows, test))` there, so Android cannot call
++/// it); the scheme match is case-insensitive and anything else is not an `https` URL.
++fn https_parts(url: &str) -> Option<(String, String, String)> {
++    let scheme_end = url.find("://")?;
++    if !url[..scheme_end].eq_ignore_ascii_case("https") {
++        return None;
++    }
++    let rest = &url[scheme_end + 3..];
++    let rest = rest.split_once('#').map_or(rest, |(rest, _)| rest);
++    let (host, target) = rest.find(['/', '?']).map_or((rest, ""), |index| rest.split_at(index));
++    if host.is_empty() {
++        return None;
++    }
++    let (path, query) = target.split_once('?').unwrap_or((target, ""));
++    let path = if path.is_empty() { "/" } else { path };
++    Some((host.to_ascii_lowercase(), crate::uri::percent_decode(path), crate::uri::percent_decode(query)))
++}
++
++/// The JSON envelope `serveResource` returns: status, `[name, value]` header pairs, and the body as
++/// base64 (`base64` is already an unconditional `app` dependency), so binary bodies cross JNI intact.
++fn envelope(status: u16, headers: &[(&'static str, String)], body: &[u8]) -> String {
++    serde_json::json!({
++        "status": status,
++        "headers": headers.iter().map(|(name, value)| serde_json::json!([name, value])).collect::<Vec<_>>(),
++        "body": STANDARD.encode(body),
++    })
++    .to_string()
++}
++
++/// Answers one request to a virtual host through `Resources::serve`, or `None` to pass it to the
++/// network (another host, an unknown id, or a bad URL). Runs on the caller's WebView worker thread:
++/// `file` and host-page answers are synchronous, other schemes go out as a `load-resource` event
++/// whose responder sends here over `mpsc`, waited on for at most `SERVE_TIMEOUT`; a dropped or
++/// timed-out read answers 404 (empty), as the Linux proxy answers a dropped read. The Java
++/// signature carries no `Range` header, so `serve` sees `None` and answers the full body (200);
++/// only `GET`/`HEAD` are served, other methods on a virtual host answer 405.
++fn serve_resource(id: i32, url: &str, method: &str) -> Option<String> {
++    let (host, path, query) = https_parts(url)?;
++    let resources = resources_for(id)?;
++    let method = method.trim().to_ascii_uppercase();
++    let virtual_host = is_subdomain(&host, HOST_SITE) || is_subdomain(&host, RESOURCE_AUTHORITY);
++    if !method.is_empty() && method != "GET" && method != "HEAD" {
++        return virtual_host.then(|| envelope(405, &[], &[]));
++    }
++    let (sender, receiver) = mpsc::channel::<Response>();
++    let served = resources.serve(&host, &path, &query, None, move |response| {
++        let _ = sender.send(response);
++    });
++    if !served {
++        return None;
++    }
++    let (status, headers, body) = match receiver.recv_timeout(SERVE_TIMEOUT) {
++        Ok(response) => response,
++        Err(_) => return Some(envelope(404, &[], &[])),
++    };
++    let body: &[u8] = if method == "HEAD" { &[] } else { &body };
++    Some(envelope(status, &headers, body))
++}
++
++/// `GpuiWebView.serveResource(int, String, String)`: the JSON envelope for one http/https
++/// subresource the Java host intercepted, or null to pass it to the network. Runs on the WebView's
++/// worker thread (`shouldInterceptRequest`), never the UI thread, so the bounded wait in
++/// `serve_resource` is safe there and must stay off the UI/GPUI threads. Best-effort like every
++/// call here: a null or unreadable URL, an unknown id, a bad URL, and even a panic in serving
++/// return null instead of aborting the process across the JNI boundary.
++#[unsafe(no_mangle)]
++pub extern "system" fn Java_com_rscode_android_GpuiWebView_serveResource(mut env: JNIEnv<'_>, _class: JClass<'_>, id: jint, url: JString<'_>, method: JString<'_>) -> jstring {
++    let null = std::ptr::null_mut();
++    let envelope = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<String> {
++        if url.is_null() {
++            return None;
++        }
++        let url: String = env.get_string(&url).ok()?.into();
++        if method.is_null() {
++            return serve_resource(id, &url, "");
++        }
++        let method: String = env.get_string(&method).ok()?.into();
++        serve_resource(id, &url, &method)
++    }));
++    let Ok(Some(envelope)) = envelope else { return null };
++    match env.new_string(envelope) {
++        Ok(envelope) => envelope.into_raw(),
++        Err(_) => {
++            clear_exception(&mut env);
++            null
++        }
++    }
 +}
 +
 +// ---- JNI to com.rscode.android.GpuiWebView -----------------------------------------------------------
@@ -813,16 +967,14 @@ index 9e91643..4ab8541 100644
 +    if env.exception_check().unwrap_or(false) {
 +        let _ = env.exception_describe();
 +        let _ = env.exception_clear();
-     }
- }
- 
--// `dispatch_page_keystroke` is defined in webview.rs for every non-Linux target, Android included;
--// no re-export is needed here.
++    }
++}
++
 +#[cfg(test)]
 +mod tests {
 +    use futures::StreamExt as _;
 +
-+    use super::{device, host_html, receive_message, register_resources, unregister_resources};
++    use super::{device, host_html, https_parts, receive_message, register_resources, serve_resource, unregister_resources};
 +    use gpui::px;
 +    use std::cell::RefCell;
 +    use std::rc::Rc;
@@ -867,5 +1019,47 @@ index 9e91643..4ab8541 100644
 +        unregister_resources(7);
 +        // After removal the id drops its messages again instead of panicking.
 +        receive_message(7, r#"{"channel":"onmessage","data":{"x":2}}"#);
++    }
++
++    #[test]
++    fn https_urls_split_like_https_url_parts() {
++        let parts = |url: &str| https_parts(url).map(|(host, path, query)| [host, path, query]);
++        assert_eq!(parts("https://File+.VSCODE-resource.vscode-cdn.net/c%3A/a%20b.png?v=%31#top"), Some(["file+.vscode-resource.vscode-cdn.net".into(), "/c:/a b.png".into(), "v=1".into()]));
++        assert_eq!(parts("https://x.vscode-webview.vscode-cdn.net?id=1"), Some(["x.vscode-webview.vscode-cdn.net".into(), "/".into(), "id=1".into()]));
++        assert_eq!(parts("http://x.vscode-webview.vscode-cdn.net/"), None);
++        assert_eq!(parts("https:///no-host"), None);
++        assert_eq!(parts("not a url"), None);
++    }
++
++    #[test]
++    fn virtual_hosts_are_served_through_the_envelope() {
++        use base64::Engine as _;
++
++        let dir = std::env::temp_dir().join(format!("rscode-webview-serve-android-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        std::fs::write(dir.join("index.html"), "host page").unwrap();
++        let (events, _receiver) = futures::channel::mpsc::unbounded();
++        let resources = Rc::new(Resources { id: "9".into(), pre_dir: dir.clone(), roots: RefCell::new(Vec::new()), events });
++        register_resources(11, &resources);
++        let host_url = "https://abc.vscode-webview.vscode-cdn.net/index.html";
++        let envelope: serde_json::Value = serde_json::from_str(&serve_resource(11, host_url, "GET").expect("the host page is served")).unwrap();
++        assert_eq!(envelope["status"], 200);
++        assert_eq!(envelope["headers"][0], serde_json::json!(["Content-Type", "text/html"]));
++        assert_eq!(base64::engine::general_purpose::STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap(), b"host page");
++        // HEAD answers keep the status and headers but no body.
++        let head: serde_json::Value = serde_json::from_str(&serve_resource(11, host_url, "HEAD").expect("HEAD is served")).unwrap();
++        assert_eq!(head["status"], 200);
++        assert_eq!(head["body"], "");
++        // A missing host-page file is a served 404, not a pass-through.
++        let missing: serde_json::Value = serde_json::from_str(&serve_resource(11, "https://abc.vscode-webview.vscode-cdn.net/nope.js", "GET").expect("a served 404")).unwrap();
++        assert_eq!(missing["status"], 404);
++        // Other methods on a virtual host answer 405; other hosts and unknown ids pass through.
++        let post: serde_json::Value = serde_json::from_str(&serve_resource(11, host_url, "POST").expect("a served 405")).unwrap();
++        assert_eq!(post["status"], 405);
++        assert_eq!(serve_resource(11, "https://example.com/index.html", "GET"), None);
++        assert_eq!(serve_resource(999, host_url, "GET"), None);
++        assert_eq!(serve_resource(11, "http://abc.vscode-webview.vscode-cdn.net/index.html", "GET"), None);
++        unregister_resources(11);
++        std::fs::remove_dir_all(&dir).unwrap();
 +    }
 +}
