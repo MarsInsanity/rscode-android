@@ -60,7 +60,10 @@ Last updated: 2026-12-15.
   clipboard formats are inert.
 - Terminals open the system shell (`/system/bin/sh`) through the pure-JS
   node-pty pipe shim; on device a prompt appears and commands run (no TTY, so
-  programs such as fastfetch/`pkg` that need a Termux environment are absent).
+  interactive programs need care and there is no `pkg` package manager).
+  `fastfetch` 2.72.0 (official Android aarch64 build) is staged as
+  `libfastfetch.so` and linked into the PATH directory beside `git`; on device
+  the terminal runs it and prints the system summary.
 - Secrets are stored in memory, not in the Android keystore.
 - No release has been built or published. Five commits are on the fork's main.
 

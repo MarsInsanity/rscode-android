@@ -59,6 +59,15 @@ class AndroidProjectTest(unittest.TestCase):
         self.assertIn("src/vs/workbench/contrib/webview/browser/pre", stage)
         self.assertIn("webview-pre", stage)
 
+    def test_fastfetch_is_staged_and_linked_on_path(self):
+        bridge = (JAVA / "GpuiBridge.java").read_text()
+        packaging = HARNESS.read_text()
+        self.assertIn('"libfastfetch.so"', bridge)
+        self.assertIn('new File(dir, "fastfetch")', bridge)
+        self.assertIn("stage-fastfetch-android.sh", packaging)
+        script = ROOT / "tools/stage-fastfetch-android.sh"
+        self.assertNotIn(b"\r\n", script.read_bytes(), "stage script must use LF endings")
+
     def test_java_loads_the_library(self):
         text = (JAVA / "GpuiBridge.java").read_text()
         self.assertIn('System.loadLibrary("rscode_android")', text)

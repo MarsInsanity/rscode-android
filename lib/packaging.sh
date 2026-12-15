@@ -91,13 +91,23 @@ build_native_library() {
 # Stage the aarch64 Node runtime and the VS Code/exthost assets that Gradle
 # packages into the APK. Without this the app can open but extensions cannot run.
 stage_android_runtime() {
-    if [[ "${SKIP_EXTHOST:-false}" == "true" ]]; then
-        echo "  -skip-exthost: Node runtime and exthost assets not staged (extensions unavailable)."
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+        echo "+ bash tools/stage-fastfetch-android.sh"
+        if [[ "${SKIP_EXTHOST:-false}" != "true" ]]; then
+            echo "+ bash tools/fetch-node-android.sh"
+            echo "+ bash tools/stage-runtime.sh"
+        else
+            echo "  -skip-exthost: Node runtime and exthost assets not staged (extensions unavailable)."
+        fi
         return 0
     fi
-    if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        echo "+ bash tools/fetch-node-android.sh"
-        echo "+ bash tools/stage-runtime.sh"
+    if [[ -f "$ROOT/tools/stage-fastfetch-android.sh" ]]; then
+        echo "  staging fastfetch for the terminal..."
+        bash "$ROOT/tools/stage-fastfetch-android.sh" \
+            || fail "could not stage fastfetch; see tools/stage-fastfetch-android.sh."
+    fi
+    if [[ "${SKIP_EXTHOST:-false}" == "true" ]]; then
+        echo "  -skip-exthost: Node runtime and exthost assets not staged (extensions unavailable)."
         return 0
     fi
     echo "  staging the Android Node runtime and exthost assets..."

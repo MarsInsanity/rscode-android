@@ -87,6 +87,17 @@ receiving nothing, a nonexistent shell producing the
 `failed to spawn ... ENOENT` line plus exit code 1, and output still
 arriving after `pause()`/`resume()`.
 
+## Bundled fastfetch
+
+`tools/stage-fastfetch-android.sh` fetches the pinned official
+`fastfetch-android-aarch64` release (2.72.0, SHA256 checked) and stages its
+binary as `android/jniLibs/arm64-v8a/libfastfetch.so`. `GpuiBridge.gitBinDir()`
+also creates a `fastfetch` symlink in the PATH directory that `runtime.rs` adds
+for `git`, so the terminal's `/system/bin/sh` resolves `fastfetch`. The release
+binary needs only Android system libraries; verified on a Xiaomi Pad 8
+(Android 17): `fastfetch` in the integrated terminal prints OS, kernel, host,
+uptime, memory and CPU.
+
 ## Android limits
 
 These follow from using pipes instead of a real PTY; they are inherent to

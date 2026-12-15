@@ -216,6 +216,20 @@ public final class GpuiBridge {
             Log.w(TAG, "cannot create git symlink", e);
             return "";
         }
+        // fastfetch is staged the same way (libfastfetch.so in nativeLibraryDir);
+        // a symlink in this PATH directory makes `fastfetch` work in the terminal.
+        File fastfetch = new File(a.getApplicationInfo().nativeLibraryDir, "libfastfetch.so");
+        if (fastfetch.isFile()) {
+            File ffLink = new File(dir, "fastfetch");
+            try {
+                if (ffLink.exists() || java.nio.file.Files.isSymbolicLink(ffLink.toPath())) {
+                    java.nio.file.Files.deleteIfExists(ffLink.toPath());
+                }
+                java.nio.file.Files.createSymbolicLink(ffLink.toPath(), fastfetch.toPath());
+            } catch (Exception e) {
+                Log.w(TAG, "cannot create fastfetch symlink", e);
+            }
+        }
         return dir.getAbsolutePath();
     }
 
