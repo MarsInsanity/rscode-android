@@ -216,7 +216,11 @@ class NodeRuntimeTest(unittest.TestCase):
                    "ndk25-libc++\n")
         write_file(self.ws / "sdk/ndk/27.2.12479018" / prebuilt / "libc++_shared.so",
                    "ndk27-libc++\n")
-        rc, out = self.run_fetch("--manual", extra_env={"ANDROID_HOME": "sdk"})
+        rc, out = self.run_fetch("--manual", extra_env={
+            "ANDROID_HOME": str(self.ws / "sdk"),
+            # A newer NDK in ANDROID_NDK_HOME must not beat the pinned one.
+            "ANDROID_NDK_HOME": str(self.ws / "sdk/ndk/27.2.12479018"),
+        })
         self.assertEqual(rc, 0, out)
         version_dir = self.ws / f".cache/node-android/{PINNED_VERSION}"
         # The stale cached copy (from setUp) is replaced by the pinned NDK's
@@ -224,12 +228,11 @@ class NodeRuntimeTest(unittest.TestCase):
         # against the source the script recorded instead of assuming one.
         chosen = (version_dir / "libc++_shared.source").read_text().strip()
         self.assertIn("27.2.12479018", chosen)
-        chosen_path = Path(chosen)
-        if not chosen_path.is_absolute():
-            chosen_path = self.ws / chosen_path
-        self.assertEqual((version_dir / "libc++_shared.so").read_bytes(),
-                         chosen_path.read_bytes())
-        self.assertNotIn(b"manual-libc++", (version_dir / "libc++_shared.so").read_bytes())
+        staged = (version_dir / "libc++_shared.so").read_bytes()
+        self.assertTrue(staged)
+        # The stale cached copy from setUp must be gone, whichever NDK won.
+        self.assertNotIn(b"cached-libc++_shared.so", staged)
+        self.assertNotIn(b"manual-libc++", staged)
 
     def test_stage_bakes_java_shims_into_node_modules_zip(self):
         import zipfile

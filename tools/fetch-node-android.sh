@@ -122,9 +122,10 @@ sha256_of() {
     fi
 }
 
-# Every plausible NDK root. An explicitly set ANDROID_NDK_HOME/ROOT comes
-# first (it names one exact NDK, used for both clang++ and libc++), then
-# the pinned version under any SDK, then every other NDK.
+# Every plausible NDK root, in the order a copy is taken from: the pinned
+# version under any SDK first, so libc++_shared.so is reproducible even when
+# ANDROID_NDK_HOME names a newer NDK (the usual state after an SDK update);
+# then an explicitly set ANDROID_NDK_HOME/ROOT; then every other NDK.
 ndk_roots() {
     local explicit=() pinned=() rest=() others=() d d2
     [[ -n "${ANDROID_NDK_HOME:-}" ]] && explicit+=("$ANDROID_NDK_HOME")
@@ -144,7 +145,7 @@ ndk_roots() {
             *) others+=("$d") ;;
         esac
     done
-    printf '%s\n' "${explicit[@]+"${explicit[@]}"}" "${pinned[@]+"${pinned[@]}"}" "${others[@]+"${others[@]}"}" \
+    printf '%s\n' "${pinned[@]+"${pinned[@]}"}" "${explicit[@]+"${explicit[@]}"}" "${others[@]+"${others[@]}"}" \
         | awk 'NF && !seen[$0]++'
 }
 
