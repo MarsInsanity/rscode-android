@@ -326,21 +326,130 @@ fn resolve_character(
     // JNI round trip; acceptable for hardware key events, which are low rate on
     // a phone. A per-device cache could be added if external keyboard latency
     // ever matters.
-    let map = platform
+    let mapped = platform
         .app
         .device_key_character_map(key.device_id())
-        .ok()?;
-    match map.get(key.key_code(), key.meta_state()).ok()? {
-        KeyMapChar::Unicode(character) => match state.dead_accent.take() {
-            Some(accent) => map.get_dead_char(accent, character).ok().flatten(),
+        .ok()
+        .and_then(|map| map.get(key.key_code(), key.meta_state()).ok());
+    match mapped {
+        Some(KeyMapChar::Unicode(character)) => match state.dead_accent.take() {
+            Some(accent) => platform
+                .app
+                .device_key_character_map(key.device_id())
+                .ok()?
+                .get_dead_char(accent, character)
+                .ok()
+                .flatten(),
             None => Some(character),
         },
-        KeyMapChar::CombiningAccent(accent) => {
+        Some(KeyMapChar::CombiningAccent(accent)) => {
             state.dead_accent = Some(accent);
             None
         }
-        KeyMapChar::None => None,
+        // The JNI KeyCharacterMap lookup can fail (injected keys report
+        // device id -1, and some devices refuse the call). Fall back to a
+        // fixed US map so ordinary typing still reaches the editor instead
+        // of producing no keystroke at all.
+        Some(KeyMapChar::None) | None => fallback_char(key.key_code(), key.meta_state()),
     }
+}
+
+/// US-layout characters for the alphanumeric and punctuation keys, used when
+/// `KeyCharacterMap` gives no answer.
+fn fallback_char(keycode: Keycode, meta: MetaState) -> Option<char> {
+    let modifiers = keyboard::modifiers_from_meta(meta);
+    let caps = keyboard::capslock_from_meta(meta).on;
+    let shifted = modifiers.shift ^ caps;
+    let letter = match keycode {
+        Keycode::A => Some('a'),
+        Keycode::B => Some('b'),
+        Keycode::C => Some('c'),
+        Keycode::D => Some('d'),
+        Keycode::E => Some('e'),
+        Keycode::F => Some('f'),
+        Keycode::G => Some('g'),
+        Keycode::H => Some('h'),
+        Keycode::I => Some('i'),
+        Keycode::J => Some('j'),
+        Keycode::K => Some('k'),
+        Keycode::L => Some('l'),
+        Keycode::M => Some('m'),
+        Keycode::N => Some('n'),
+        Keycode::O => Some('o'),
+        Keycode::P => Some('p'),
+        Keycode::Q => Some('q'),
+        Keycode::R => Some('r'),
+        Keycode::S => Some('s'),
+        Keycode::T => Some('t'),
+        Keycode::U => Some('u'),
+        Keycode::V => Some('v'),
+        Keycode::W => Some('w'),
+        Keycode::X => Some('x'),
+        Keycode::Y => Some('y'),
+        Keycode::Z => Some('z'),
+        _ => None,
+    };
+    if let Some(letter) = letter {
+        return Some(if modifiers.shift ^ caps {
+            letter.to_ascii_uppercase()
+        } else {
+            letter
+        });
+    }
+    let digit = match keycode {
+        Keycode::Keycode0 => Some('0'),
+        Keycode::Keycode1 => Some('1'),
+        Keycode::Keycode2 => Some('2'),
+        Keycode::Keycode3 => Some('3'),
+        Keycode::Keycode4 => Some('4'),
+        Keycode::Keycode5 => Some('5'),
+        Keycode::Keycode6 => Some('6'),
+        Keycode::Keycode7 => Some('7'),
+        Keycode::Keycode8 => Some('8'),
+        Keycode::Keycode9 => Some('9'),
+        _ => None,
+    };
+    if let Some(digit) = digit {
+        if shifted {
+            const SHIFTED: [char; 10] = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
+            return Some(SHIFTED[digit as usize - '0' as usize]);
+        }
+        return Some(digit);
+    }
+    let plain = match keycode {
+        Keycode::Space => Some(' '),
+        Keycode::Tab => Some('\t'),
+        Keycode::Enter => Some('\n'),
+        Keycode::Minus => Some('-'),
+        Keycode::Equals => Some('='),
+        Keycode::LeftBracket => Some('['),
+        Keycode::RightBracket => Some(']'),
+        Keycode::Backslash => Some('\\'),
+        Keycode::Semicolon => Some(';'),
+        Keycode::Apostrophe => Some('\''),
+        Keycode::Grave => Some('`'),
+        Keycode::Comma => Some(','),
+        Keycode::Period => Some('.'),
+        Keycode::Slash => Some('/'),
+        _ => None,
+    }?;
+    if !shifted {
+        return Some(plain);
+    }
+    Some(match plain {
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        '`' => '~',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        other => other,
+    })
 }
 
 /// `AMotionEvent_getButtonState` bits, available on every supported API level.
